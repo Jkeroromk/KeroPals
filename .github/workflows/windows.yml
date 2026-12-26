@@ -15,6 +15,11 @@ jobs:
           node-version: 24
       - run: npm ci
       - run: npm test
+      - name: Test companion motion at 30, 60 and 120 Hz
+        run: |
+          rustc --edition 2021 --test src-tauri/src/motion.rs -o motion-tests.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\motion-tests.exe
       - run: npm run tauri build -- --no-sign
       - uses: actions/upload-artifact@v4
         with:

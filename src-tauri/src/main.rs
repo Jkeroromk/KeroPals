@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use std::{sync::atomic::{AtomicU8,Ordering},time::{Duration,Instant}};
-use tauri::{AppHandle, Manager};
+mod motion; use motion::{Motion,Point}; use tauri::{AppHandle, Manager};
 use windows::{core::PWSTR, Win32::{
     Foundation::{CloseHandle,RECT,HWND,POINT},
     Graphics::Gdi::ClientToScreen,
@@ -76,17 +76,38 @@ unsafe fn place(h:HWND,r:RECT){
     let mut old=RECT::default();
     if GetWindowRect(h,&mut old).is_ok() && old==r && IsWindowVisible(h).as_bool(){return}
     let _=SetWindowPos(h,Some(HWND_TOPMOST),r.left,r.top,r.right-r.left,r.bottom-r.top,
-        SWP_NOACTIVATE|SWP_SHOWWINDOW|SWP_ASYNCWINDOWPOS);
+        SWP_NOACTIVATE|SWP_SHOWWINDOW|SWP_ASYNCWINDOWPOS|SWP_NOZORDER);
 }
+// Run potentially blocking accessibility calls separately from window placement.
+type Request=(usize,RECT,u64);
 unsafe fn track(pal:HWND,wall:HWND){
-    let _=CoInitializeEx(None,COINIT_MULTITHREADED);
-    let ui:Option<IUIAutomation>=CoCreateInstance(&CUIAutomation,None,CLSCTX_INPROC_SERVER).ok();
-    let mut previous=None;
-    let mut anchor=None;
-    let mut checked=Instant::now();
+    let (tx,rx)=std::sync::mpsc::channel::<Request>();
+    let (send,results)=std::sync::mpsc::channel();
+    std::thread::spawn(move||{
+        let _=CoInitializeEx(None,COINIT_MULTITHREADED);
+        let ui:Option<IUIAutomation>=CoCreateInstance(&CUIAutomation,None,CLSCTX_INPROC_SERVER).ok();
+        while let Ok((id,rect,token))=rx.recv(){
+            let h=HWND(id as _);
+            let result=ui.as_ref().and_then(|u|composer(u,h,rect));
+            // A UIA read can straddle a move. Discard that measurement.
+            let stable=client(h)==Some(rect);
+            if send.send((token,rect,result,stable)).is_err(){break}
+        }
+    });
+    let mut previous:Option<(HWND,RECT)>=None;
+    let mut generation=0u64;
+    let mut pending=false;
     let mut last_flags=0;
+    let mut anchor:Option<(i32,i32)>=None;
+    let mut motion=Motion::default();
+    let mut now=Instant::now();
+    let mut next_query=now;
+    let mut last_good=now;
+    let mut last_move=now;
+    let mut active=false;
     loop{
-        std::thread::sleep(Duration::from_millis(85));
+        std::thread::sleep(Duration::from_millis(if active {12}else{48}));
+        let dt=now.elapsed().as_secs_f64();now=Instant::now();
         let flags=FLAGS.load(Ordering::Relaxed);
         let lock=flags&LOCK!=0;
         let show=flags&SHOW!=0;
@@ -98,31 +119,61 @@ unsafe fn track(pal:HWND,wall:HWND){
                 place(pal,RECT{left:work.right-24-(p.right-p.left),top:work.bottom-10-(p.bottom-p.top),right:work.right-24,bottom:work.bottom-10})
             }
         }
+        if (flags^last_flags)&(LOCK|SHOW)!=0 {previous=None}
         last_flags=flags;
-        let h=GetForegroundWindow();
+        let mut h=GetForegroundWindow();
+        if let Some((old,_))=previous {
+            if (h.0.is_null() || h==pal || h==wall) && moving(old){h=old}
+        }
         let target=if (show&&lock)||flags&EFFECT!=0 {client(h)}else{None};
         let Some(host)=target else{
-            hide(wall);if lock{hide(pal)}previous=None;continue
+            hide(wall);if lock{hide(pal)}previous=None;active=false;continue
         };
-        if flags&EFFECT!=0{place(wall,host)}else{hide(wall)}
-        if !lock || !show {previous=None;continue}
-        let changed=previous!=Some((h,host));
-        if changed || checked.elapsed()>Duration::from_millis(650){
-            if changed{hide(pal)}
-            anchor=ui.as_ref().and_then(|u|composer(u,h,host));
-            previous=Some((h,host));checked=Instant::now();
+        active=true;
+        let switched=previous.map(|p|p.0)!=Some(h);
+        if switched {
+            generation=generation.wrapping_add(1);
+            anchor=None;motion=Motion::default();next_query=now;
+            if lock{hide(pal)}
         }
-        if h!=GetForegroundWindow(){hide(wall);hide(pal);previous=None;continue}
-        if let Some(r)=anchor {
+        let changed=!switched && previous!=Some((h,host));
+        let dragging=moving(h);
+        if changed || dragging {last_move=now; next_query=now}
+        previous=Some((h,host));
+        if flags&EFFECT!=0{place(wall,host)}else{hide(wall)}
+        if !lock || !show {continue}
+        if let Ok((token,measured,result,stable))=results.try_recv(){
+            pending=false;
+            if token==generation && stable && measured==host {
+                if let Some(r)=result {
+                    anchor=Some((r.right-host.left,r.top-host.top));
+                    last_good=now;
+                }else if !dragging && last_move.elapsed()>Duration::from_millis(240) && last_good.elapsed()>Duration::from_millis(750){
+                    anchor=None;motion=Motion::default();
+                }
+            }
+        }
+        if !pending && now>=next_query && (!dragging || anchor.is_none()) {
+            pending=tx.send((h.0 as usize,host,generation)).is_ok();
+            next_query=now+Duration::from_millis(if last_move.elapsed()<Duration::from_millis(400){65}else{125});
+        }
+        if let Some((right,top))=anchor {
             let mut p=RECT::default();let _=GetWindowRect(pal,&mut p);
             let size=p.right-p.left;
-            let x=(r.right-size-24).max(host.left);
-            let y=r.top-size*80/100;
-            if y>=host.top{place(pal,RECT{left:x,top:y,right:x+size,bottom:y+size});continue}
-        }
-        hide(pal)
+            let goal=Point((right-size-24) as f64,(top-size*80/100) as f64);
+            let pos=motion.step(goal,dt);
+            let x=host.left+(pos.0.round() as i32).clamp(0,(host.right-host.left-size).max(0));
+            let y=host.top+(pos.1.round() as i32).clamp(0,(host.bottom-host.top-size).max(0));
+            place(pal,RECT{left:x,top:y,right:x+size,bottom:y+size});
+        }else{hide(pal)}
     }
 }
+unsafe fn moving(h:HWND)->bool{
+    let mut info=GUITHREADINFO{cbSize:std::mem::size_of::<GUITHREADINFO>() as u32,..Default::default()};
+    let thread=GetWindowThreadProcessId(h,None);
+    thread!=0 && GetGUIThreadInfo(thread,&mut info).is_ok() && info.flags.contains(GUI_INMOVESIZE) && info.hwndMoveSize==h
+}
+
 fn main(){
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app,_,_|reveal(app)))
