@@ -64,7 +64,7 @@ function Landscape({s}){
   const interval=setInterval(draw,50)
   return ()=>clearInterval(interval)
  },[s.scene])
- return <div className="land" style={{backgroundImage:'url(/scn-'+s.scene+'.webp)'}}><canvas ref={ref}/>{mode!=='wall'&&<div className="hero"><Actor pet={s.pet} action={s.action}/></div>}</div>
+ return <div className={mode==="wall"?"land chat":"land"} style={{backgroundImage:'url(/scn-'+s.scene+'.webp)'}}><canvas ref={ref}/>{mode!=='wall'&&<div className="hero"><Actor pet={s.pet} action={s.action}/></div>}</div>
 }
 function Toggle({label,on,click}){
  return <button className="toggle" role="switch" aria-checked={on} onClick={click}>{label}<i/></button>
@@ -86,11 +86,8 @@ function App(){
   if(mode==='pal')win.setSize(new LogicalSize(s.size,s.size))
  },[s.size])
  useEffect(()=>{
-  if(native&&mode==='main')invoke('companion',{visible:s.show,reset:true}).catch(e=>say(String(e)))
- },[s.show])
- useEffect(()=>{
-  if(native&&mode==='main')invoke('wallpaper',{enabled:s.wall}).catch(e=>{say(String(e));patch({wall:false})})
- },[s.wall])
+  if(native&&mode==='main')invoke('configure',{visible:s.show,locked:s.locked,effect:s.wall}).catch(e=>say(String(e)))
+ },[s.show,s.locked,s.wall])
  useEffect(()=>{
   const a=s.action
   if(!a||a.id!==s.pet||Date.now()-a.time>2000)return
@@ -115,26 +112,27 @@ function App(){
   return ()=>clearInterval(timer)
  },[s.auto])
  if(mode==='wall')return <Landscape s={s}/>
- if(mode==='pal')return <button className="floating" title="点击挥手 · 拖动移动 · 右键设置"
+ if(mode==='pal')return <button className="floating" title="点击挥手 · 右键设置"
  onContextMenu={e=>{e.preventDefault();invoke('center')}}
  onPointerDown={e=>{if(e.button===0){pointer.current=[e.screenX,e.screenY];e.currentTarget.setPointerCapture(e.pointerId)}}}
- onPointerMove={e=>{const p=pointer.current;if(p&&e.buttons===1&&Math.hypot(p[0]-e.screenX,p[1]-e.screenY)>5){pointer.current=null;win.startDragging()}}}
+ onPointerMove={e=>{const p=pointer.current;if(!s.locked&&p&&e.buttons===1&&Math.hypot(p[0]-e.screenX,p[1]-e.screenY)>5){pointer.current=null;win.startDragging()}}}
  onPointerUp={e=>{if(pointer.current&&e.button===0)play('wave');pointer.current=null}}
  onPointerCancel={()=>pointer.current=null}><Actor pet={s.pet} action={s.action}/>{notice&&<strong>{notice}</strong>}</button>
  const xp=s.profiles[s.pet]?.xp||0,lv=Math.min(50,1+Math.floor(xp/100))
  return <main>
- <header><h2>✿　Kero Pals</h2><span>设置中心　 /　 5.0.0</span></header>
+ <header><h2>✿　Kero Pals</h2><span>设置中心　 /　 5.0.1</span></header>
  <div className="columns"><section><div className="stage"><Landscape s={s}/><label>●　{pals[s.pet]} 在身边</label>{notice&&<strong>{notice}</strong>}</div>
  <article><div className="row"><h1>{pals[s.pet]} <sup>Lv. {lv}</sup></h1><span>♥　{lv===50?'已满级':xp%100+' / 100'}</span></div>
  <progress max="100" value={lv===50?100:xp%100}/>
  <div className="actions">{Object.entries({wave:'挥挥手',work:'陪我工作',nap:'打个盹'}).map(([id,name])=><button key={id} onClick={()=>play(id)}>{name}</button>)}</div>
  <p>每项互动间隔 30 秒可获得好感，每天最多 60 点。</p></article></section>
  <aside><h3>选择伙伴</h3><div className="choices">{Object.entries(pals).map(([id,name])=><button key={id} aria-pressed={id===s.pet} onClick={()=>patch({pet:id,action:null})}><Actor pet={id} still/>{name}</button>)}</div>
- <Toggle label="显示桌面伙伴" on={s.show} click={()=>patch({show:!s.show})}/>
+ <Toggle label="显示伙伴" on={s.show} click={()=>patch({show:!s.show})}/>
+ <Toggle label="锁定聊天输入框" on={s.locked} click={()=>patch({locked:!s.locked})}/>
  <div className="row">窗口大小 <span>{s.size} px</span></div><input aria-label="窗口大小" type="range" min="136" max="320" step="8" value={s.size} onChange={e=>patch({size:+e.target.value})}/>
- <p>拖动伙伴移动位置，右键打开设置。</p>
- <hr/><Toggle label="动态桌面壁纸" on={s.wall} click={()=>native?patch({wall:!s.wall}):say('请在桌面版中应用壁纸')}/>
- <div className="scenes">{Object.entries({sakura:'樱花',rain:'雨夜',stars:'星空',snow:'初雪',forest:'森林',aurora:'极光'}).map(([id,name])=><button key={id} aria-pressed={s.scene===id} onClick={()=>patch({scene:id})}>{name}</button>)}</div>
+ <p>{s.locked?'跟随当前 ChatGPT 或 Claude 输入框，切走时隐藏。':'拖动伙伴移动位置，右键打开设置。'}</p>
+ <hr/><Toggle label="聊天动态背景" on={s.wall} click={()=>native?patch({wall:!s.wall}):say('请在桌面版中应用壁纸')}/>
+ <p style={{marginBottom:10}}>仅在 ChatGPT 和 Claude 窗口内显示</p><div className="scenes">{Object.entries({sakura:'樱花',rain:'雨夜',stars:'星空',snow:'初雪',forest:'森林',aurora:'极光'}).map(([id,name])=><button key={id} aria-pressed={s.scene===id} onClick={()=>patch({scene:id})}>{name}</button>)}</div>
  <hr/><Toggle label="自动检查更新" on={s.auto} click={()=>patch({auto:!s.auto})}/>
  <div className="row"><p>{status||'GitHub Releases'}</p><button className="link" disabled={busy} onClick={()=>upgrade(!!update)}>{update?'安装并重启':'检查更新'}</button></div></aside></div>
  <footer>Jkeroro Studio　 ·　成长记录保存在本机<button className="link" onClick={()=>native&&invoke('quit')}>退出 Kero Pals</button></footer>

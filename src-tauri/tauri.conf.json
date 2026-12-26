@@ -1,6 +1,6 @@
 {
   "productName": "Kero Pals",
-  "version": "5.0.0",
+  "version": "5.0.1",
   "identifier": "studio.jkeroro.keropals",
   "build": {
     "frontendDist": "../dist",
@@ -11,13 +11,19 @@
   "app": {
     "windows": [
       {
-        "label": "main",
-        "title": "Kero Pals · 设置中心",
-        "width": 940,
-        "height": 640,
-        "minWidth": 850,
-        "minHeight": 630,
-        "center": true
+        "label": "wall",
+        "title": "Kero Pals · 聊天背景",
+        "width": 400,
+        "height": 300,
+        "decorations": false,
+        "shadow": false,
+        "transparent": true,
+        "visible": false,
+        "resizable": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false,
+        "focusable": false
       },
       {
         "label": "pal",
@@ -31,7 +37,17 @@
         "resizable": false,
         "alwaysOnTop": true,
         "skipTaskbar": true,
-        "focus": false
+        "focus": false,
+        "focusable": false
+      },
+      {
+        "label": "main",
+        "title": "Kero Pals · 设置中心",
+        "width": 940,
+        "height": 700,
+        "minWidth": 850,
+        "minHeight": 690,
+        "center": true
       }
     ],
     "security": {

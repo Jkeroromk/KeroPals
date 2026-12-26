@@ -1,110 +1,146 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-use tauri::{AppHandle, Manager, WebviewWindow};
+use std::{sync::atomic::{AtomicU8,Ordering},time::{Duration,Instant}};
+use tauri::{AppHandle, Manager};
+use windows::{core::PWSTR, Win32::{
+    Foundation::{CloseHandle,RECT,HWND,POINT},
+    Graphics::Gdi::ClientToScreen,
+    System::{Com::*,Threading::*,Variant::VARIANT},
+    UI::{Accessibility::*,WindowsAndMessaging::*}
+}};
+const SHOW:u8=1;
+const LOCK:u8=2;
+const EFFECT:u8=4;
+static FLAGS:AtomicU8=AtomicU8::new(0);
 
-fn reveal(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
+fn reveal(app:&AppHandle){
+    if let Some(w)=app.get_webview_window("main"){
+        let _=w.show();let _=w.unminimize();let _=w.set_focus();
     }
 }
-
 #[tauri::command]
-fn center(app: AppHandle) { reveal(&app); }
-
+fn center(app:AppHandle){reveal(&app)}
 #[tauri::command]
-fn quit(app: AppHandle) { app.exit(0); }
-
+fn quit(app:AppHandle){app.exit(0)}
 #[tauri::command]
-fn companion(app: AppHandle, visible: bool, reset: bool) -> Result<(), String> {
-    let w = app.get_webview_window("pal").ok_or("伙伴窗口不可用")?;
-    if reset {
-        if let Ok(Some(m)) = w.primary_monitor() {
-            let area = m.work_area();
-            let side = w.outer_size().map_err(|e|e.to_string())?.width as i32;
-            w.set_position(tauri::PhysicalPosition::new(
-                area.position.x + area.size.width as i32 - side - 24,
-                area.position.y + area.size.height as i32 - side - 10
-            )).map_err(|e|e.to_string())?;
-        }
-    }
-    (if visible {w.show()} else {w.hide()}).map_err(|e|e.to_string())
+fn configure(visible:bool,locked:bool,effect:bool){
+    FLAGS.store(visible as u8 * SHOW | locked as u8 * LOCK | effect as u8 * EFFECT,Ordering::Relaxed)
 }
 
-#[cfg(windows)]
-fn attach(w: &WebviewWindow) -> Result<(), String> {
-    use windows_sys::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
-    use std::ptr::null_mut;
-    unsafe fn find(parent: HWND, after: HWND, class: &str) -> HWND {
-        let name: Vec<u16> = class.encode_utf16().chain([0]).collect();
-        FindWindowExW(parent, after, name.as_ptr(), std::ptr::null())
+// Restrict geometry queries to foreground desktop clients. Never request Name, Value or Text.
+unsafe fn client(h:HWND)->Option<RECT>{
+    if h.0.is_null() || IsIconic(h).as_bool() || !IsWindowVisible(h).as_bool(){return None}
+    let mut pid=0;
+    GetWindowThreadProcessId(h,Some(&mut pid));
+    let p=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,false,pid).ok()?;
+    let mut buf=[0u16;1024];let mut n=buf.len() as u32;
+    let result=QueryFullProcessImageNameW(p,PROCESS_NAME_WIN32,PWSTR(buf.as_mut_ptr()),&mut n);
+    let _=CloseHandle(p);result.ok()?;
+    let path=String::from_utf16_lossy(&buf[..n as usize]).to_ascii_lowercase();
+    if !path.ends_with("\\chatgpt.exe") && !path.ends_with("\\claude.exe"){return None}
+    let mut rect=RECT::default();GetClientRect(h,&mut rect).ok()?;
+    let mut origin=POINT::default();
+    if !ClientToScreen(h,&mut origin).as_bool() || rect.right<310 || rect.bottom<250{return None}
+    Some(RECT{left:origin.x,top:origin.y,right:origin.x+rect.right,bottom:origin.y+rect.bottom})
+}
+
+unsafe fn composer(ui:&IUIAutomation,h:HWND,host:RECT)->Option<RECT>{
+    let root=ui.ElementFromHandle(h).ok()?;
+    let cond=ui.CreatePropertyCondition(UIA_ControlTypePropertyId,&VARIANT::from(UIA_EditControlTypeId.0)).ok()?;
+    let items=root.FindAll(TreeScope_Descendants,&cond).ok()?;
+    let mut best=None;let mut score=0;
+    for i in 0..items.Length().ok()? {
+        let Ok(el)=items.GetElement(i) else{continue};
+        let Ok(mut r)=el.CurrentBoundingRectangle() else{continue};
+        if r.right-r.left<150 || r.bottom-r.top<12 || r.top<host.top+50 || r.bottom>host.bottom+8 || r.left<host.left-4 || r.right>host.right+4 {continue}
+        let class=el.CurrentClassName().unwrap_or_default().to_string().to_lowercase();
+        let rich=class.contains("prosemirror") || class.contains("tiptap") || class.contains("composer");
+        if !rich && (r.bottom<host.bottom-(host.bottom-host.top)/3 || r.right-r.left<(host.right-host.left)/3){continue}
+        let weight=r.bottom-host.top+if rich{100000}else{0};
+        if weight<=score{continue}
+        score=weight;
+        let parent=ui.ControlViewWalker().and_then(|w| w.GetParentElement(&el)).and_then(|p| p.CurrentBoundingRectangle());
+        if let Ok(frame)=parent {
+            if (3..=75).contains(&(r.top-frame.top)) && frame.bottom>=r.bottom && frame.bottom-r.bottom<130 && frame.right-frame.left<r.right-r.left+220{
+                r=frame;
+            }else{r.top-=14}
+        }else{r.top-=14}
+        best=Some(r);
     }
-    unsafe {
-        let nil = null_mut();
-        let prog = find(nil,nil,"Progman");
-        if prog.is_null() { return Err("找不到 Windows 桌面".into()); }
-        SendMessageTimeoutW(prog,0x052c,0xd,1,SMTO_ABORTIFHUNG,1500,null_mut());
-        // Explorer hosts icons and wallpaper on separate surfaces.
-        let mut worker = find(prog,nil,"WorkerW");
-        if worker.is_null() {
-            let mut top = find(nil,nil,"WorkerW");
-            while !top.is_null() {
-                if !find(top,nil,"SHELLDLL_DefView").is_null() {
-                    worker = find(nil,top,"WorkerW");
-                    break;
-                }
-                top = find(nil,top,"WorkerW");
+    best
+}
+
+unsafe fn hide(h:HWND){
+    if IsWindowVisible(h).as_bool(){let _=ShowWindowAsync(h,SW_HIDE);}
+}
+unsafe fn place(h:HWND,r:RECT){
+    let mut old=RECT::default();
+    if GetWindowRect(h,&mut old).is_ok() && old==r && IsWindowVisible(h).as_bool(){return}
+    let _=SetWindowPos(h,Some(HWND_TOPMOST),r.left,r.top,r.right-r.left,r.bottom-r.top,
+        SWP_NOACTIVATE|SWP_SHOWWINDOW|SWP_ASYNCWINDOWPOS);
+}
+unsafe fn track(pal:HWND,wall:HWND){
+    let _=CoInitializeEx(None,COINIT_MULTITHREADED);
+    let ui:Option<IUIAutomation>=CoCreateInstance(&CUIAutomation,None,CLSCTX_INPROC_SERVER).ok();
+    let mut previous=None;
+    let mut anchor=None;
+    let mut checked=Instant::now();
+    let mut last_flags=0;
+    loop{
+        std::thread::sleep(Duration::from_millis(85));
+        let flags=FLAGS.load(Ordering::Relaxed);
+        let lock=flags&LOCK!=0;
+        let show=flags&SHOW!=0;
+        if !show {hide(pal)}
+        if !lock && show && (last_flags&LOCK!=0 || last_flags&SHOW==0){
+            let mut work=RECT::default();let mut p=RECT::default();
+            let _=GetWindowRect(pal,&mut p);
+            if SystemParametersInfoW(SPI_GETWORKAREA,0,Some((&mut work as *mut RECT).cast()),SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok(){
+                place(pal,RECT{left:work.right-24-(p.right-p.left),top:work.bottom-10-(p.bottom-p.top),right:work.right-24,bottom:work.bottom-10})
             }
-            if worker.is_null() && !find(prog,nil,"SHELLDLL_DefView").is_null() {
-                worker = find(nil,prog,"WorkerW");
-            }
         }
-        if worker.is_null() || !find(worker,nil,"SHELLDLL_DefView").is_null() {
-            return Err("此桌面布局不支持动态壁纸".into());
+        last_flags=flags;
+        let h=GetForegroundWindow();
+        let target=if (show&&lock)||flags&EFFECT!=0 {client(h)}else{None};
+        let Some(host)=target else{
+            hide(wall);if lock{hide(pal)}previous=None;continue
+        };
+        if flags&EFFECT!=0{place(wall,host)}else{hide(wall)}
+        if !lock || !show {previous=None;continue}
+        let changed=previous!=Some((h,host));
+        if changed || checked.elapsed()>Duration::from_millis(650){
+            if changed{hide(pal)}
+            anchor=ui.as_ref().and_then(|u|composer(u,h,host));
+            previous=Some((h,host));checked=Instant::now();
         }
-        let hwnd = w.hwnd().map_err(|e|e.to_string())?.0 as HWND;
-        let mut rect: RECT = std::mem::zeroed();
-        if GetClientRect(worker,&mut rect)==0 || rect.right<=0 || rect.bottom<=0 {
-            return Err("无法获取桌面尺寸".into());
+        if h!=GetForegroundWindow(){hide(wall);hide(pal);previous=None;continue}
+        if let Some(r)=anchor {
+            let mut p=RECT::default();let _=GetWindowRect(pal,&mut p);
+            let size=p.right-p.left;
+            let x=(r.right-size-24).max(host.left);
+            let y=r.top-size*80/100;
+            if y>=host.top{place(pal,RECT{left:x,top:y,right:x+size,bottom:y+size});continue}
         }
-        let style = GetWindowLongW(hwnd,GWL_STYLE) as u32;
-        SetWindowLongW(hwnd,GWL_STYLE,((style & !WS_POPUP)|WS_CHILD) as i32);
-        SetParent(hwnd,worker);
-        if GetParent(hwnd)!=worker || SetWindowPos(hwnd,HWND_TOP,0,0,rect.right,rect.bottom,SWP_NOACTIVATE|SWP_FRAMECHANGED)==0 {
-            return Err("无法嵌入桌面，请重启资源管理器后重试".into());
-        }
-    }
-    Ok(())
-}
-
-#[tauri::command]
-async fn wallpaper(app: AppHandle, enabled: bool) -> Result<(), String> {
-    if let Some(w)=app.get_webview_window("wall") {
-        if !enabled {w.destroy().map_err(|e|e.to_string())?;}
-        return Ok(());
-    }
-    if !enabled {return Ok(());}
-    #[cfg(not(windows))]
-    return Err("仅支持 Windows".into());
-    #[cfg(windows)] {
-        let w = tauri::WebviewWindowBuilder::new(&app,"wall",tauri::WebviewUrl::App("index.html?wall".into()))
-            .visible(false).decorations(false).skip_taskbar(true).focused(false).build().map_err(|e|e.to_string())?;
-        let result = attach(&w).and_then(|_|w.show().map_err(|e|e.to_string()));
-        if result.is_err(){let _ = w.destroy();}
-        result
+        hide(pal)
     }
 }
-
-fn main() {
+fn main(){
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app,_,_|reveal(app)))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .invoke_handler(tauri::generate_handler![center,quit,companion,wallpaper])
-        .on_window_event(|w,e| {
-            if let tauri::WindowEvent::CloseRequested{api,..}=e {
-                if w.label()=="main" { w.app_handle().exit(0); }
-                else {api.prevent_close(); reveal(w.app_handle());}
+        .invoke_handler(tauri::generate_handler![center,quit,configure])
+        .setup(|app|{
+            let pal=app.get_webview_window("pal").unwrap();
+            let wall=app.get_webview_window("wall").unwrap();
+            wall.set_ignore_cursor_events(true)?;
+            let p=pal.hwnd()?.0 as usize;let w=wall.hwnd()?.0 as usize;
+            std::thread::spawn(move||unsafe{track(HWND(p as _),HWND(w as _))});
+            Ok(())
+        })
+        .on_window_event(|w,e|{
+            if let tauri::WindowEvent::CloseRequested{api,..}=e{
+                if w.label()=="main"{w.app_handle().exit(0)}
+                else{api.prevent_close();reveal(w.app_handle())}
             }
         })
         .run(tauri::generate_context!()).expect("Kero Pals failed to start");

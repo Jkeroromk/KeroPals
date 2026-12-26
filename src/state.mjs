@@ -1,5 +1,5 @@
 export const pals={doudou:'豆豆',frog:'青柠',fox:'小橘',panda:'团子'}
-export const initial={pet:'doudou',size:208,show:true,scene:'sakura',wall:false,auto:true,profiles:{},action:null}
+export const initial={pet:'doudou',size:208,show:true,locked:true,scene:'sakura',wall:false,auto:true,profiles:{},action:null}
 export function interact(s,type,now=new Date()){
  const id=s.pet,p=s.profiles[id]||{},day=now.toDateString()
  const used=p.day===day?p.used:0

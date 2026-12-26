@@ -1794,7 +1794,7 @@ dependencies = [
 
 [[package]]
 name = "kero-pals"
-version = "5.0.0"
+version = "5.0.1"
 dependencies = [
  "serde_json",
  "tauri",
@@ -1802,6 +1802,7 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "windows",
  "windows-sys 0.61.2",
 ]
 
