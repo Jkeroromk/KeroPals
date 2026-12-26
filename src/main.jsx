@@ -8,8 +8,9 @@ import {relaunch} from '@tauri-apps/plugin-process'
 import {createDoudou} from '../Doudou-Preview/source/player'
 import {initial,pals,interact,normalize,activityMood} from './state.mjs'
 import './style.css'
+import {version} from '../package.json'
 
-const native=isTauri(), win=native&&getCurrentWindow(), mode=win?.label||'main'
+const native=isTauri(), win=native&&getCurrentWindow(), mode=win?.label==='wall-claude'?'wall':win?.label||'main'
 document.documentElement.dataset.surface=mode
 const key='keropals.v5'
 function read(){
@@ -33,6 +34,7 @@ const paths={
  check:'M4 13L10 18L20 6',up:'M12 19V5M5 12L12 5L19 12',plus:'M12 4V20M4 12H20',
  mic:'M9 5a3 3 0 0 1 6 0V11a3 3 0 0 1-6 0ZM5 10A7 7 0 0 0 19 10M12 17V22',
  shield:'M12 2L4 5V11Q4 18 12 22Q20 18 20 11V5ZM8 12L11 15L16 9',
+ minimize:'M4 17H20',
  power:'M12 2V12M6 5A9 9 0 1 0 18 5'}
 function Icon({name}){
  return <svg aria-hidden="true" viewBox="0 0 24 24" fill={['paw','heart'].includes(name)?'currentColor':'none'} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]}/></svg>
@@ -53,7 +55,7 @@ function Actor({pet,action,still=false,mood='idle'}){
     const trigger=a?.id===pet&&a.time!==last&&Date.now()-a.time<2200
     if(trigger||state!==prior||!track||now-start>=track.duration){
      last=a?.time
-     track=player.startAction(trigger?a.type:state==='busy'?'busy':state==='asleep'?(prior==='asleep'?'asleep':'drowsy'):['look','rest'][count++%2]);prior=state
+     track=player.startAction(trigger?a.type:['busy','agent'].includes(state)?state:state==='asleep'?(prior==='asleep'?'asleep':'drowsy'):['look','rest'][count++%2]);prior=state
      start=now
     }
     player.paint(track,now-start,now)
@@ -102,8 +104,8 @@ function App(){
    let cancelled=false,task
    async function poll(){
      try{
-       const [working,idle]=await invoke('activity')
-       if(!cancelled)changeMood(activityMood(s,working,idle))
+       const [working,idle,generating]=await invoke('activity')
+       if(!cancelled)changeMood(activityMood(s,working,idle,generating))
      }finally{if(!cancelled) task=setTimeout(poll,220)}
    }
    poll()
@@ -160,11 +162,11 @@ function App(){
  return <main data-tab={tab}>
  <nav aria-label="设置中心">{Object.entries({'伙伴':'heart','场景':'image','停靠':'pin','互动':'keyboard','设置':'gear'}).map(([name,icon])=><button key={name} aria-pressed={prefs?name==='设置':tab===name} onClick={()=>name==='设置'?setPrefs(true):select(name)}><Icon name={icon}/>{name}</button>)}</nav>
  <header><div className="word"><span className="mark"><Icon name="paw"/></span>Kero Pals</div>
- <div className="tools"><Toggle label="显示伙伴" on={s.show} click={()=>patch({show:!s.show})}/><span className="version">v5.0.1</span><button className="gear" onClick={()=>setPrefs(true)}><Icon name="gear"/>偏好设置</button></div></header>
+ <div className="tools"><Toggle label="显示伙伴" on={s.show} click={()=>patch({show:!s.show})}/><span className="version">v{version}</span><button className="gear" onClick={()=>setPrefs(true)}><Icon name="gear"/>偏好设置</button></div></header>
  <div className="grid">
  <section>
  <div className="stage"><Landscape s={s}/>{tab==="互动"&&<div className="daily">今日好感 +{s.profiles[s.pet]?.day===new Date().toDateString()?s.profiles[s.pet].used:0} / 60</div>}
- <div className="info"><span className="badge"><i/>{mood==='busy'?'工作中':mood==='asleep'?'休息中':'陪伴中'}</span>
+ <div className="info"><span className="badge"><i/>{mood==='agent'?'思考中':mood==='busy'?'工作中':mood==='asleep'?'休息中':'陪伴中'}</span>
  <h1>{pals[s.pet]}<sup>Lv. {lv}</sup></h1>
  <div className="love"><Icon name="heart"/><progress max="100" value={lv===50?100:xp%100}/>{lv===50?'满级':xp%100+' / 100'}</div></div>
  <div className="dockpreview"><button aria-label="与伙伴挥手" className="hero" style={{'--align':s.dock/2,'--width':s.size*1.34+'px'}} onClick={()=>play('wave')}><Actor pet={s.pet} action={s.action} mood={mood}/></button>
@@ -186,15 +188,19 @@ function App(){
  <input aria-label="伙伴大小" type="range" min="98" max="168" step="1" style={{'--fill':(s.size-98)/70*100+'%'}} value={s.size} onChange={e=>{select('停靠');patch({size:+e.target.value})}}/>
  <div className="row limits"><span>98 px</span><span>168 px</span></div>
  <hr/>
- <Toggle label="输入时陪我工作" on={s.typing} click={()=>patch({typing:!s.typing})}/>
+ <Toggle label="输入和 AI 回复时陪我工作" on={s.typing} click={()=>patch({typing:!s.typing})}/>
  <div className="row sleepy">无操作后打盹<select aria-label="无操作后打盹" value={s.sleep} onChange={e=>patch({sleep:+e.target.value})}>{[5,10,15,30,0].map(m=><option key={m} value={m}>{m?m+' 分钟':'永不'}</option>)}</select></div>
  <hr/></aside>
  </div>
- <footer><span><Icon name="shield"/>数据保存在本机</span><button onClick={()=>native&&invoke('quit')}><Icon name="power"/>退出 Kero Pals</button></footer>
+ <footer><span><Icon name="shield"/>数据保存在本机</span>
+ <span className="window-actions">
+ <button onClick={()=>native&&win.minimize()} title="点击系统托盘中的 Kero Pals 图标恢复设置中心"><Icon name="minimize"/>最小化到托盘</button>
+ <button onClick={()=>native&&invoke('quit')} title="同时关闭伙伴和壁纸"><Icon name="power"/>退出 Kero Pals</button>
+ </span></footer>
  {prefs&&<div className="shade" onClick={()=>setPrefs(false)}><article role="dialog" aria-label="偏好设置" onClick={e=>e.stopPropagation()}>
  <div className="row"><h3>偏好设置</h3><button aria-label="关闭" onClick={()=>setPrefs(false)}>✕</button></div>
  <hr/><Toggle label="自动检查更新" on={s.auto} click={()=>patch({auto:!s.auto})}/>
- <div className="row sleepy"><p>{status||'当前版本 5.0.1'}</p><button className="gear" disabled={busy} onClick={()=>upgrade(!!update)}>{update?'安装并重启':'检查更新'}</button></div>
+ <div className="row sleepy"><p>{status||'当前版本 '+version}</p><button className="gear" disabled={busy} onClick={()=>upgrade(!!update)}>{update?'安装并重启':'检查更新'}</button></div>
  <hr/><h4>互动与成长</h4><p>挥手、工作和打盹分别增加 2、4、3 点好感。每项互动冷却 30 秒，每只伙伴每天最多获得 60 点。</p>
  <h4>输入与隐私</h4><p>只使用输入框的位置、编辑变更通知和系统空闲时长。不会读取对话内容或记录按键。</p></article></div>}
  </main>

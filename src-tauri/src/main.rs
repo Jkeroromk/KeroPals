@@ -16,6 +16,7 @@ static FLAGS:AtomicU8=AtomicU8::new(0);
 use std::sync::atomic::{AtomicU32,AtomicUsize};
 static DOCK:AtomicU8=AtomicU8::new(2);
 static LAST_EDIT:AtomicU32=AtomicU32::new(0);
+static LAST_GENERATING:AtomicU32=AtomicU32::new(0);
 static ACTIVE:AtomicUsize=AtomicUsize::new(0);
 #[repr(C)]
 struct LastInput { size:u32, time:u32 }
@@ -37,14 +38,17 @@ impl IUIAutomationEventHandler_Impl for EditSignal_Impl {
     }
 }
 #[tauri::command]
-fn activity()->(bool,u32) {
+fn activity()->(bool,u32,bool) {
     unsafe{
         let now=GetTickCount();
         let mut input=LastInput{size:8,time:now};
         GetLastInputInfo(&mut input);
         let last=LAST_EDIT.load(Ordering::Relaxed);
         let focused=ACTIVE.load(Ordering::Relaxed);
-        (focused!=0 && focused==GetForegroundWindow().0 as usize && last!=0 && now.wrapping_sub(last)<2600,now.wrapping_sub(input.time))
+        let here=focused!=0 && focused==GetForegroundWindow().0 as usize;
+        let generating=LAST_GENERATING.load(Ordering::Relaxed);
+        (here && last!=0 && now.wrapping_sub(last)<2600,now.wrapping_sub(input.time),
+         focused!=0 && generating!=0 && now.wrapping_sub(generating)<1500)
     }
 }
 
@@ -63,9 +67,19 @@ fn configure(visible:bool,locked:bool,effect:bool,dock:u8){
     FLAGS.store(visible as u8 * SHOW | locked as u8 * LOCK | effect as u8 * EFFECT,Ordering::Relaxed)
 }
 
-// Restrict geometry queries to foreground desktop clients. Never request Name, Value or Text.
-unsafe fn client(h:HWND)->Option<RECT>{
+#[link(name="dwmapi")]
+extern "system" {fn DwmGetWindowAttribute(h:HWND,attr:u32,value:*mut u32,size:u32)->i32;}
+
+unsafe fn geometry(h:HWND)->Option<RECT>{
     if h.0.is_null() || IsIconic(h).as_bool() || !IsWindowVisible(h).as_bool(){return None}
+    let mut cloaked=0;
+    if DwmGetWindowAttribute(h,14,&mut cloaked,4)==0 && cloaked!=0{return None}
+    let mut rect=RECT::default();GetClientRect(h,&mut rect).ok()?;
+    let mut origin=POINT::default();
+    if !ClientToScreen(h,&mut origin).as_bool() || rect.right<310 || rect.bottom<250{return None}
+    Some(RECT{left:origin.x,top:origin.y,right:origin.x+rect.right,bottom:origin.y+rect.bottom})
+}
+unsafe fn kind(h:HWND)->Option<usize>{
     let mut pid=0;
     GetWindowThreadProcessId(h,Some(&mut pid));
     let p=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,false,pid).ok()?;
@@ -73,11 +87,7 @@ unsafe fn client(h:HWND)->Option<RECT>{
     let result=QueryFullProcessImageNameW(p,PROCESS_NAME_WIN32,PWSTR(buf.as_mut_ptr()),&mut n);
     let _=CloseHandle(p);result.ok()?;
     let path=String::from_utf16_lossy(&buf[..n as usize]).to_ascii_lowercase();
-    if !path.ends_with("\\chatgpt.exe") && !path.ends_with("\\claude.exe"){return None}
-    let mut rect=RECT::default();GetClientRect(h,&mut rect).ok()?;
-    let mut origin=POINT::default();
-    if !ClientToScreen(h,&mut origin).as_bool() || rect.right<310 || rect.bottom<250{return None}
-    Some(RECT{left:origin.x,top:origin.y,right:origin.x+rect.right,bottom:origin.y+rect.bottom})
+    if path.ends_with("\\chatgpt.exe"){Some(0)}else if path.ends_with("\\claude.exe"){Some(1)}else{None}
 }
 
 unsafe fn composer(ui:&IUIAutomation,h:HWND,host:RECT)->Option<(RECT,IUIAutomationElement)>{
@@ -106,28 +116,72 @@ unsafe fn composer(ui:&IUIAutomation,h:HWND,host:RECT)->Option<(RECT,IUIAutomati
     best
 }
 
+// Inspect only compact action buttons next to the editor, never message or edit text.
+unsafe fn generating(ui:&IUIAutomation,edit:&IUIAutomationElement)->windows_core::Result<bool>{
+    let bounds=edit.CurrentBoundingRectangle()?;
+    let walker=ui.ControlViewWalker()?;
+    let buttons=ui.CreatePropertyCondition(UIA_ControlTypePropertyId,&VARIANT::from(UIA_ButtonControlTypeId.0))?;
+    let mut panel=edit.clone();
+    for _ in 0..6 {
+        panel=walker.GetParentElement(&panel)?;
+        let r=panel.CurrentBoundingRectangle()?;
+        if r.top<bounds.top-180 || r.bottom>bounds.bottom+180 || r.right-r.left>bounds.right-bounds.left+350 {break}
+        let items=panel.FindAll(TreeScope_Descendants,&buttons)?;
+        for i in 0..items.Length()? {
+            let b=items.GetElement(i)?;
+            let rect=b.CurrentBoundingRectangle()?;
+            if rect.right<bounds.right-125 || rect.top<bounds.top-12 || !(12..=96).contains(&(rect.right-rect.left))
+                || b.CurrentIsOffscreen()?.as_bool(){continue}
+            if matches!(b.CurrentName()?.to_string().trim().to_lowercase().as_str(),
+                "stop"|"stop generating"|"stop response"|"stop generating response"|"stop streaming"|
+                "stop agent"|"stop generation"|"stop (esc)"|"停止"|"停止生成"|"停止响应"|"停止回复"|"停止回覆"|"停止回應"|"停止输出"){
+                return Ok(true)
+            }
+        }
+    }
+    Ok(false)
+}
+
 unsafe fn hide(h:HWND){
     if IsWindowVisible(h).as_bool(){let _=ShowWindowAsync(h,SW_HIDE);}
 }
-unsafe fn place(h:HWND,r:RECT){
+// Insert immediately above the client, below other applications. Never activate it.
+unsafe fn place(h:HWND,r:RECT,below:Option<HWND>){
     let mut old=RECT::default();
-    if GetWindowRect(h,&mut old).is_ok() && old==r && IsWindowVisible(h).as_bool(){return}
-    let _=SetWindowPos(h,Some(HWND_TOPMOST),r.left,r.top,r.right-r.left,r.bottom-r.top,
-        SWP_NOACTIVATE|SWP_SHOWWINDOW|SWP_ASYNCWINDOWPOS|SWP_NOZORDER);
+    let prev=below.and_then(|b|GetWindow(b,GW_HWNDPREV).ok()).unwrap_or(HWND_TOP);
+    let ordered=below.is_some() && prev==h;
+    if ordered && GetWindowRect(h,&mut old).is_ok() && old==r && IsWindowVisible(h).as_bool(){return}
+    let after=if below.is_none(){HWND_TOPMOST}
+        else if prev!=HWND_TOP && GetWindowLongW(prev,GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0!=0 {HWND_TOP}
+        else{prev};
+    let mut flags=SWP_NOACTIVATE|SWP_SHOWWINDOW|SWP_ASYNCWINDOWPOS|SWP_NOOWNERZORDER;
+    if ordered {flags|=SWP_NOZORDER}
+    let _=SetWindowPos(h,Some(after),r.left,r.top,r.right-r.left,r.bottom-r.top,flags);
 }
 // Run potentially blocking accessibility calls separately from window placement.
 type Request=(usize,RECT,u64);
-unsafe fn track(pal:HWND,wall:HWND){
+unsafe fn track(pal:HWND,walls:[HWND;2],view:tauri::WebviewWindow){
     let (tx,rx)=std::sync::mpsc::channel::<Request>();
     let (send,results)=std::sync::mpsc::channel();
     std::thread::spawn(move||{
         let _=CoInitializeEx(None,COINIT_MULTITHREADED);
         let ui:Option<IUIAutomation>=CoCreateInstance(&CUIAutomation,None,CLSCTX_INPROC_SERVER).ok();
         let mut watch:Option<(usize,IUIAutomationElement,IUIAutomationEventHandler)>=None;
+        let mut next_probe=Instant::now();
+        let mut probe_token=0;
         while let Ok((id,rect,token))=rx.recv(){
             let h=HWND(id as _);
             let found=ui.as_ref().and_then(|u|composer(u,h,rect));
             if let Some(u)=ui.as_ref() {
+                if token!=probe_token || Instant::now()>=next_probe {
+                    if let Some((_,el))=&found {
+                        if generating(u,el).unwrap_or(false) && ACTIVE.load(Ordering::Relaxed)==id {
+                            LAST_GENERATING.store(GetTickCount(),Ordering::Relaxed);
+                        }
+                        probe_token=token;
+                        next_probe=Instant::now()+Duration::from_millis(400);
+                    }
+                }
                 let same=match (&watch,&found){
                     (Some((owner,old,_)),Some((_,el))) if *owner==id=>u.CompareElements(old,el).is_ok_and(|v|v.as_bool()),
                     _=>false
@@ -146,7 +200,7 @@ unsafe fn track(pal:HWND,wall:HWND){
             }
             let result=found.map(|(r,_)|r);
             // A UIA read can straddle a move. Discard that measurement.
-            let stable=client(h)==Some(rect);
+            let stable=geometry(h)==Some(rect);
             if send.send((token,rect,result,stable)).is_err(){break}
         }
     });
@@ -159,7 +213,15 @@ unsafe fn track(pal:HWND,wall:HWND){
     let mut now=Instant::now();
     let mut next_query=now;
     let mut missing_since=None;
-    let mut cached=None;
+    let mut clients=[HWND::default();2];
+    let mut selected=None;
+    let mut scan=now;
+    let mut foreground=HWND::default();
+    let mut dive:Option<Instant>=None;
+    let mut landed=None;
+    let mut last_client=None;
+    let mut handoff=None;
+    let mut anchors=[None;2];
     let mut last_move=now;
     let mut active=false;
     loop{
@@ -173,47 +235,95 @@ unsafe fn track(pal:HWND,wall:HWND){
             let mut work=RECT::default();let mut p=RECT::default();
             let _=GetWindowRect(pal,&mut p);
             if SystemParametersInfoW(SPI_GETWORKAREA,0,Some((&mut work as *mut RECT).cast()),SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)).is_ok(){
-                place(pal,RECT{left:work.right-24-(p.right-p.left),top:work.bottom-10-(p.bottom-p.top),right:work.right-24,bottom:work.bottom-10})
+                place(pal,RECT{left:work.right-24-(p.right-p.left),top:work.bottom-10-(p.bottom-p.top),right:work.right-24,bottom:work.bottom-10},None)
             }
         }
-        if (flags^last_flags)&(LOCK|SHOW)!=0 {previous=None}
+        if (flags^last_flags)&(LOCK|SHOW)!=0 {
+            previous=None;dive=None;handoff=None;landed=None;last_client=None;
+            let _=view.eval("document.documentElement.classList.remove('below-edge')");
+            if lock {let _=SetWindowPos(pal,Some(HWND_NOTOPMOST),0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS);}
+        }
         last_flags=flags;
-        let mut h=GetForegroundWindow();
-        if let Some((old,_))=previous {
-            if (h.0.is_null() || h==pal || h==wall) && moving(old){h=old}
+        let fg=GetForegroundWindow();
+        if fg!=foreground && !fg.0.is_null() && clients.contains(&fg) {
+            selected=clients.iter().position(|w|*w==fg);
+            foreground=fg;
         }
-        let target=if show||flags&EFFECT!=0 {client(h)}else{None};
-        let Some(host)=target else{
-            ACTIVE.store(0,Ordering::Relaxed);
-            if let (Some((old,_)),Some(point))=(previous,anchor) {
-                cached=Some((old,point,now));
+        if now>=scan || fg!=foreground {
+            foreground=fg;
+            scan=now+Duration::from_millis(1000);
+            let mut found=[HWND::default();2];
+            let mut cursor=GetTopWindow(None).ok();
+            for _ in 0..512 {
+                let Some(w)=cursor else{break};
+                cursor=GetWindow(w,GW_HWNDNEXT).ok();
+                if !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool(){continue}
+                let mut class=[0u16;64];
+                let n=GetClassNameW(w,&mut class) as usize;
+                if !String::from_utf16_lossy(&class[..n]).starts_with("Chrome_WidgetWin_"){continue}
+                if let Some(i)=kind(w) {
+                    if found[i].0.is_null() && geometry(w).is_some(){found[i]=w}
+                }
+                if found.iter().all(|x|!x.0.is_null()){break}
             }
-            hide(wall);if lock{hide(pal)}previous=None;active=false;continue
+            if !fg.0.is_null(){
+                if let Some(i)=found.iter().position(|w|*w==fg){selected=Some(i)}
+            }
+            clients=found;
+        }
+        let rects=clients.map(|w|geometry(w));
+        for i in 0..2 {
+            if let Some(r)=rects[i].filter(|_|flags&EFFECT!=0){
+                place(walls[i],r,Some(clients[i]));
+            }else{hide(walls[i])}
+        }
+        active=rects.iter().any(Option::is_some);
+        let Some((index,host))=selected.and_then(|i|rects[i].map(|r|(i,r))).filter(|_|show) else{
+            ACTIVE.store(0,Ordering::Relaxed);
+            if show && lock && previous.is_some() && active {
+                if dive.is_none(){
+                    let _=view.eval("document.documentElement.classList.add('below-edge')");
+                    dive=Some(now);
+                }
+                if handoff.get_or_insert(now).elapsed()<Duration::from_millis(350){continue}
+            }
+            if lock{hide(pal)}previous=None;landed=None;continue
         };
-        active=true;
+        handoff=None;
+        let h=clients[index];
         ACTIVE.store(h.0 as usize,Ordering::Relaxed);
         let switched=previous.map(|p|p.0)!=Some(h);
         if switched {
+            LAST_GENERATING.store(0,Ordering::Relaxed);
+            LAST_EDIT.store(0,Ordering::Relaxed);
             generation=generation.wrapping_add(1);
-            anchor=cached.take().and_then(|(old,point,when)|
-                (old==h && when.elapsed()<Duration::from_secs(15)).then_some(point));
+            if lock && last_client.is_some_and(|old|old!=index) && dive.is_none(){
+                let _=view.eval("document.documentElement.classList.add('below-edge')");
+                dive=Some(now);
+            }
+            last_client=Some(index);
+            landed=None;
+            anchor=anchors[index].and_then(|(owner,width,height,point,when):(HWND,i32,i32,(i32,i32,i32),Instant)|{
+                (owner==h && width==host.right-host.left && height==host.bottom-host.top &&
+                 when.elapsed()<Duration::from_secs(30)).then_some(point)
+            });
             missing_since=None;motion=Motion::default();next_query=now;
-            if lock && anchor.is_none(){hide(pal)}
+            if lock && dive.is_none(){hide(pal)}
         }
         let changed=!switched && previous!=Some((h,host));
         let dragging=moving(h);
         if changed || dragging {last_move=now; next_query=now;missing_since=None}
         previous=Some((h,host));
-        if flags&EFFECT!=0{place(wall,host)}else{hide(wall)}
-        if !show {continue}
         if let Ok((token,measured,result,stable))=results.try_recv(){
             pending=false;
             if token==generation && stable && measured==host {
                 if let Some(r)=result {
-                    anchor=Some((r.left-host.left,r.right-host.left,r.top-host.top));
+                    let point=(r.left-host.left,r.right-host.left,r.top-host.top);
+                    anchor=Some(point);
+                    anchors[index]=Some((h,host.right-host.left,host.bottom-host.top,point,now));
                     missing_since=None;
                 }else if !dragging && last_move.elapsed()>Duration::from_millis(240) && missing_since.get_or_insert(now).elapsed()>Duration::from_millis(1400){
-                    anchor=None;motion=Motion::default();
+                    anchor=None;anchors[index]=None;motion=Motion::default();
                 }
             }
         }
@@ -229,8 +339,21 @@ unsafe fn track(pal:HWND,wall:HWND){
             let pos=motion.step(goal,dt);
             let x=host.left+(pos.0.round() as i32).clamp(0,(host.right-host.left-size).max(0));
             let y=host.top+(pos.1.round() as i32).clamp(0,(host.bottom-host.top-size).max(0));
-            place(pal,RECT{left:x,top:y,right:x+size,bottom:y+size});
-        }else{hide(pal)}
+            // Move only while completely masked. Wait for the native move to
+            // reach the destination before revealing the webview content.
+            if dive.is_some_and(|start|start.elapsed()<Duration::from_millis(300)){continue}
+            let below=if flags&EFFECT!=0{walls[index]}else{h};
+            place(pal,RECT{left:x,top:y,right:x+size,bottom:y+size},Some(below));
+            if dive.is_some() {
+                let waited=landed.get_or_insert(now).elapsed();
+                if (waited>=Duration::from_millis(32) && p.left==x && p.top==y) || waited>=Duration::from_millis(200) {
+                    let _=view.eval("document.documentElement.classList.remove('below-edge')");
+                    dive=None;landed=None;
+                }
+            }
+        }else if dive.is_none_or(|start|start.elapsed()>Duration::from_millis(300)){
+            hide(pal)
+        }
     }
 }
 unsafe fn moving(h:HWND)->bool{
@@ -246,17 +369,44 @@ fn main(){
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![center,quit,configure,activity])
         .setup(|app|{
+            use tauri::{menu::{Menu,MenuItem},tray::{TrayIconBuilder,TrayIconEvent,MouseButton,MouseButtonState}};
+            let open=MenuItem::with_id(app,"open","打开设置中心",true,None::<&str>)?;
+            let exit=MenuItem::with_id(app,"exit","退出 Kero Pals",true,None::<&str>)?;
+            let menu=Menu::with_items(app,&[&open,&exit])?;
+            TrayIconBuilder::with_id("kero")
+                .icon(app.default_window_icon().expect("bundled icon").clone())
+                .tooltip("Kero Pals · 打开设置中心")
+                .menu(&menu).show_menu_on_left_click(false)
+                .on_menu_event(|app,event|match event.id.as_ref(){
+                    "open"=>reveal(app),
+                    "exit"=>app.exit(0),
+                    _=>{}
+                })
+                .on_tray_icon_event(|tray,event|{
+                    if let TrayIconEvent::Click{button:MouseButton::Left,button_state:MouseButtonState::Up,..}=event{
+                        reveal(tray.app_handle());
+                    }
+                }).build(app)?;
             let pal=app.get_webview_window("pal").unwrap();
             let wall=app.get_webview_window("wall").unwrap();
+            let claude=app.get_webview_window("wall-claude").unwrap();
             wall.set_ignore_cursor_events(true)?;
+            claude.set_ignore_cursor_events(true)?;
             let p=pal.hwnd()?.0 as usize;let w=wall.hwnd()?.0 as usize;
-            std::thread::spawn(move||unsafe{track(HWND(p as _),HWND(w as _))});
+            let c=claude.hwnd()?.0 as usize;
+            std::thread::spawn(move||unsafe{track(HWND(p as _),[HWND(w as _),HWND(c as _)],pal)});
             Ok(())
         })
         .on_window_event(|w,e|{
+            if w.label()=="main" && matches!(e,tauri::WindowEvent::Resized(_)) && w.is_minimized().unwrap_or(false) {
+                let _=w.hide();
+            }
             if let tauri::WindowEvent::CloseRequested{api,..}=e{
-                if w.label()=="main"{w.app_handle().exit(0)}
-                else{api.prevent_close();reveal(w.app_handle())}
+                api.prevent_close();
+                if w.label()=="main"{
+                    // Keep the companion and wallpaper alive until explicit quit.
+                    let _=w.hide();
+                }else{reveal(w.app_handle())}
             }
         })
         .run(tauri::generate_context!()).expect("Kero Pals failed to start");

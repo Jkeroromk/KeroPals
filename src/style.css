@@ -230,3 +230,15 @@ aside{gap:7px;padding:15px 18px}
 }
 nav{z-index:4} .shade{z-index:15}
 @media(max-height:715px){header{height:66px}footer{height:44px}main[data-tab="停靠"] .hero{scale:1}}
+footer .window-actions{gap:24px}footer .window-actions button:first-child{color:#bfb7ff}footer .window-actions button:first-child:hover{color:white}
+/* The native dock puts the composer lip at 80% of the pet window. */
+[data-surface=pal] .floating{clip-path:inset(0 0 17% 0)}
+[data-surface=pal] .floating .actor{
+  transform:translateY(0);
+  transition:transform 400ms cubic-bezier(.2,.85,.32,1.12);
+}
+[data-surface=pal].below-edge .floating .actor{
+  transform:translateY(90%);
+  transition:transform 215ms cubic-bezier(.5,0,.78,.4);
+}
+.below-edge .floating strong{visibility:hidden}

@@ -15,7 +15,8 @@ export function normalize(raw){
  if(![0,1,2].includes(s.dock))s.dock=2
  return s
 }
-export function activityMood(s,working,idle){
+export function activityMood(s,working,idle,generating=false){
  if(working&&s.typing)return 'busy'
+ if(generating&&s.typing)return 'agent'
  return s.sleep>0&&idle>=s.sleep*60000?'asleep':'idle'
 }

@@ -1,6 +1,6 @@
 {
   "productName": "Kero Pals",
-  "version": "5.0.1",
+  "version": "5.0.4",
   "identifier": "studio.jkeroro.keropals",
   "build": {
     "frontendDist": "../dist",
@@ -20,7 +20,22 @@
         "transparent": true,
         "visible": false,
         "resizable": false,
-        "alwaysOnTop": true,
+        "alwaysOnTop": false,
+        "skipTaskbar": true,
+        "focus": false,
+        "focusable": false
+      },
+      {
+        "label": "wall-claude",
+        "title": "Kero Pals · Claude 聊天背景",
+        "width": 400,
+        "height": 300,
+        "decorations": false,
+        "shadow": false,
+        "transparent": true,
+        "visible": false,
+        "resizable": false,
+        "alwaysOnTop": false,
         "skipTaskbar": true,
         "focus": false,
         "focusable": false
@@ -35,7 +50,7 @@
         "transparent": true,
         "visible": false,
         "resizable": false,
-        "alwaysOnTop": true,
+        "alwaysOnTop": false,
         "skipTaskbar": true,
         "focus": false,
         "focusable": false

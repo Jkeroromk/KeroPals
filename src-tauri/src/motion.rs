@@ -3,6 +3,7 @@
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Point(pub f64, pub f64);
 
+
 #[derive(Default)]
 pub struct Motion {
     pub current: Option<Point>,

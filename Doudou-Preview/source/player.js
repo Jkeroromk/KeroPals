@@ -65,6 +65,7 @@ export function createDoudou(scene, atlas, options={}) {
   // loops a single action until typing, click or agent status changes it.
   clips.rest=[...clips.look.slice(0,-1),[3,1380],[2,134],[1,163],[0,1850]];
   clips.busy=clips.work.slice(0,-1);
+  clips.agent=[...clips.busy,...clips.busy,[3,210],[16,1250],[3,210],[8,150]];
   clips.hello=[...clips.wave.slice(0,-1),[3,170],[2,110],[1,120],[0,350]];
   clips.stopped=[[3,120],[18,860],[3,230],[17,1750],[3,300],[2,115],[1,150],[0,450]];
   clips.drowsy=clips.nap.slice(0,8);
@@ -73,7 +74,7 @@ export function createDoudou(scene, atlas, options={}) {
   // thinking tilts the head slowly, approval raises a paw and holds it.
   clips.ponder=[[3,150],[16,3400],[3,200],[2,260],[3,170],[16,2900]];
   clips.ask=[[2,120],[12,160],[13,140],[14,2200],[13,180],[14,1900]];
-  const after={look:8,work:2,wave:4,nap:0,rest:0,busy:8,hello:0,stopped:0,drowsy:7,asleep:7,ponder:16,ask:14};
+  const after={look:8,work:2,wave:4,nap:0,rest:0,busy:8,agent:8,hello:0,stopped:0,drowsy:7,asleep:7,ponder:16,ask:14};
   function sequence(names,bridge=[]) {
     let t=0;
     const sheet=[],marks=[],times={};
