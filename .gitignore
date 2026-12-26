@@ -1,0 +1,15 @@
+.tools/
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+*.key
+*.key.pub
+.env*
+*.exe
+*.sig
+
+release/
+src-tauri/icons/*
+!src-tauri/icons/icon.ico
+!src-tauri/icons/icon.png

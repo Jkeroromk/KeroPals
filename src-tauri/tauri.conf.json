@@ -1,0 +1,79 @@
+{
+  "productName": "Kero Pals",
+  "version": "5.0.0",
+  "identifier": "studio.jkeroro.keropals",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:5173",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Kero Pals · 设置中心",
+        "width": 940,
+        "height": 640,
+        "minWidth": 850,
+        "minHeight": 630,
+        "center": true
+      },
+      {
+        "label": "pal",
+        "title": "Kero Pals",
+        "width": 208,
+        "height": 208,
+        "decorations": false,
+        "shadow": false,
+        "transparent": true,
+        "visible": false,
+        "resizable": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "focus": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/icon.ico"
+    ],
+    "publisher": "Jkeroro Studio",
+    "resources": {
+      "THIRD-PARTY.txt": "THIRD-PARTY.txt",
+      "../ARTWORK-LICENSE.txt": "ARTWORK-LICENSE.txt",
+      "../LICENSE": "LICENSE.txt"
+    },
+    "licenseFile": "../LICENSE",
+    "createUpdaterArtifacts": true,
+    "windows": {
+      "nsis": {
+        "languages": [
+          "SimpChinese",
+          "English"
+        ],
+        "displayLanguageSelector": false,
+        "installMode": "currentUser"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEIyRjNDOEE4RTk1ODY3NTkKUldSWloxanBxTWp6c21lV1RXTXQvVkcxajFoS3JuS0RBR0NzM043RXcrS0RqRGloUTNGdVFVN3YK",
+      "endpoints": [
+        "https://github.com/Jkeroromk/KeroPals/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

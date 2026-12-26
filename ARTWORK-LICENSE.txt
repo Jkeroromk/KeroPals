@@ -1,0 +1,16 @@
+Kero Pals Artwork License 1.0
+Copyright (c) 2026 Jkeroro Studio. All rights reserved.
+
+This license covers the original character designs, sprite sheets, scene
+images, brand artwork, app icons and screenshots in public/, src-tauri/icons/
+and preview.png. The program code is licensed separately under the MIT License.
+
+You may download, display and privately modify the artwork for personal,
+non-commercial use, and keep personal copies. The project may be forked
+as permitted by the hosting platform's terms. For other redistribution
+or commercial use of the artwork, obtain separate permission from
+Jkeroro Studio. No permission to imply endorsement or use trademarks
+is granted. To distribute your own builds without separate permission,
+replace these assets with your own.
+
+Third-party materials remain subject to their respective licenses.

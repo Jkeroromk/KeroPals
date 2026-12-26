@@ -1,22 +1,21 @@
-Kero Pals / KeroUI — Personal Use License 1.0
+MIT License
 
-Copyright © 2026 Jkeroro Studio. All rights reserved.
+Copyright (c) 2026 Jkeroro Studio
 
-You may download, install, run and privately modify the software for your
-personal, non-commercial use, including making personal backup copies.
-You may use the bundled artwork as part of the software on your devices.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-Except as permitted by applicable law or the hosting platform's terms,
-no permission is granted to redistribute, sell, sublicense or publish the
-software or modified versions, to extract and redistribute character art,
-animation frames, models, videos or other assets, or to use the names,
-logos or characters to imply endorsement. Contact the copyright holder
-through the project's GitHub repository for any other permission.
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 
-Third-party components remain subject to their respective licenses.
-This license does not limit rights granted directly by their owners.
-Keep this notice with your copies.
-
-The software is provided "as is", without warranties of any kind. To the
-extent permitted by law, the authors are not liable for damages arising
-from its use.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
