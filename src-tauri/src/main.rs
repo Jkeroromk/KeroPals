@@ -102,7 +102,8 @@ unsafe fn track(pal:HWND,wall:HWND){
     let mut motion=Motion::default();
     let mut now=Instant::now();
     let mut next_query=now;
-    let mut last_good=now;
+    let mut missing_since=None;
+    let mut cached=None;
     let mut last_move=now;
     let mut active=false;
     loop{
@@ -127,18 +128,23 @@ unsafe fn track(pal:HWND,wall:HWND){
         }
         let target=if (show&&lock)||flags&EFFECT!=0 {client(h)}else{None};
         let Some(host)=target else{
+            if let (Some((old,_)),Some(point))=(previous,anchor) {
+                cached=Some((old,point,now));
+            }
             hide(wall);if lock{hide(pal)}previous=None;active=false;continue
         };
         active=true;
         let switched=previous.map(|p|p.0)!=Some(h);
         if switched {
             generation=generation.wrapping_add(1);
-            anchor=None;motion=Motion::default();next_query=now;
-            if lock{hide(pal)}
+            anchor=cached.take().and_then(|(old,point,when)|
+                (old==h && when.elapsed()<Duration::from_secs(15)).then_some(point));
+            missing_since=None;motion=Motion::default();next_query=now;
+            if lock && anchor.is_none(){hide(pal)}
         }
         let changed=!switched && previous!=Some((h,host));
         let dragging=moving(h);
-        if changed || dragging {last_move=now; next_query=now}
+        if changed || dragging {last_move=now; next_query=now;missing_since=None}
         previous=Some((h,host));
         if flags&EFFECT!=0{place(wall,host)}else{hide(wall)}
         if !lock || !show {continue}
@@ -147,8 +153,8 @@ unsafe fn track(pal:HWND,wall:HWND){
             if token==generation && stable && measured==host {
                 if let Some(r)=result {
                     anchor=Some((r.right-host.left,r.top-host.top));
-                    last_good=now;
-                }else if !dragging && last_move.elapsed()>Duration::from_millis(240) && last_good.elapsed()>Duration::from_millis(750){
+                    missing_since=None;
+                }else if !dragging && last_move.elapsed()>Duration::from_millis(240) && missing_since.get_or_insert(now).elapsed()>Duration::from_millis(1400){
                     anchor=None;motion=Motion::default();
                 }
             }

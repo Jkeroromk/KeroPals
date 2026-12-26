@@ -10,6 +10,7 @@ import {initial,pals,interact} from './state.mjs'
 import './style.css'
 
 const native=isTauri(), win=native&&getCurrentWindow(), mode=win?.label||'main'
+document.documentElement.dataset.surface=mode
 const key='keropals.v5'
 function read(){
  try{return {...initial,...JSON.parse(localStorage.getItem(key))}}catch{return initial}
@@ -117,7 +118,7 @@ function App(){
  onPointerDown={e=>{if(e.button===0){pointer.current=[e.screenX,e.screenY];e.currentTarget.setPointerCapture(e.pointerId)}}}
  onPointerMove={e=>{const p=pointer.current;if(!s.locked&&p&&e.buttons===1&&Math.hypot(p[0]-e.screenX,p[1]-e.screenY)>5){pointer.current=null;win.startDragging()}}}
  onPointerUp={e=>{if(pointer.current&&e.button===0)play('wave');pointer.current=null}}
- onPointerCancel={()=>pointer.current=null}><Actor pet={s.pet} action={s.action}/>{notice&&<strong>{notice}</strong>}</button>
+ onPointerCancel={()=>pointer.current=null}><Actor pet={s.pet} action={s.action}/>{notice&&<strong>{s.action?.remaining ? s.action.remaining+' 秒后再互动' : notice}</strong>}</button>
  const xp=s.profiles[s.pet]?.xp||0,lv=Math.min(50,1+Math.floor(xp/100))
  return <main>
  <header><h2>✿　Kero Pals</h2><span>设置中心　 /　 5.0.1</span></header>
