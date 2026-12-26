@@ -12,6 +12,42 @@ const LOCK:u8=2;
 const EFFECT:u8=4;
 static FLAGS:AtomicU8=AtomicU8::new(0);
 
+// Observe edit notifications only. No key codes or input values are requested.
+use std::sync::atomic::{AtomicU32,AtomicUsize};
+static DOCK:AtomicU8=AtomicU8::new(2);
+static LAST_EDIT:AtomicU32=AtomicU32::new(0);
+static ACTIVE:AtomicUsize=AtomicUsize::new(0);
+#[repr(C)]
+struct LastInput { size:u32, time:u32 }
+#[link(name="user32")]
+extern "system" {fn GetLastInputInfo(data:*mut LastInput)->i32;}
+#[link(name="kernel32")]
+extern "system" {fn GetTickCount()->u32;}
+
+#[windows_core::implement(IUIAutomationEventHandler)]
+struct EditSignal(usize);
+impl IUIAutomationEventHandler_Impl for EditSignal_Impl {
+    fn HandleAutomationEvent(&self,sender:windows_core::Ref<IUIAutomationElement>,_:UIA_EVENT_ID)->windows_core::Result<()> {
+        unsafe {
+            if self.0==GetForegroundWindow().0 as usize && sender.as_ref().is_some_and(|el|el.CurrentHasKeyboardFocus().is_ok_and(|x|x.as_bool())) {
+                LAST_EDIT.store(GetTickCount(),Ordering::Relaxed);
+            }
+        }
+        Ok(())
+    }
+}
+#[tauri::command]
+fn activity()->(bool,u32) {
+    unsafe{
+        let now=GetTickCount();
+        let mut input=LastInput{size:8,time:now};
+        GetLastInputInfo(&mut input);
+        let last=LAST_EDIT.load(Ordering::Relaxed);
+        let focused=ACTIVE.load(Ordering::Relaxed);
+        (focused!=0 && focused==GetForegroundWindow().0 as usize && last!=0 && now.wrapping_sub(last)<2600,now.wrapping_sub(input.time))
+    }
+}
+
 fn reveal(app:&AppHandle){
     if let Some(w)=app.get_webview_window("main"){
         let _=w.show();let _=w.unminimize();let _=w.set_focus();
@@ -22,7 +58,8 @@ fn center(app:AppHandle){reveal(&app)}
 #[tauri::command]
 fn quit(app:AppHandle){app.exit(0)}
 #[tauri::command]
-fn configure(visible:bool,locked:bool,effect:bool){
+fn configure(visible:bool,locked:bool,effect:bool,dock:u8){
+    DOCK.store(dock.min(2),Ordering::Relaxed);
     FLAGS.store(visible as u8 * SHOW | locked as u8 * LOCK | effect as u8 * EFFECT,Ordering::Relaxed)
 }
 
@@ -43,7 +80,7 @@ unsafe fn client(h:HWND)->Option<RECT>{
     Some(RECT{left:origin.x,top:origin.y,right:origin.x+rect.right,bottom:origin.y+rect.bottom})
 }
 
-unsafe fn composer(ui:&IUIAutomation,h:HWND,host:RECT)->Option<RECT>{
+unsafe fn composer(ui:&IUIAutomation,h:HWND,host:RECT)->Option<(RECT,IUIAutomationElement)>{
     let root=ui.ElementFromHandle(h).ok()?;
     let cond=ui.CreatePropertyCondition(UIA_ControlTypePropertyId,&VARIANT::from(UIA_EditControlTypeId.0)).ok()?;
     let items=root.FindAll(TreeScope_Descendants,&cond).ok()?;
@@ -64,7 +101,7 @@ unsafe fn composer(ui:&IUIAutomation,h:HWND,host:RECT)->Option<RECT>{
                 r=frame;
             }else{r.top-=14}
         }else{r.top-=14}
-        best=Some(r);
+        best=Some((r,el));
     }
     best
 }
@@ -86,9 +123,28 @@ unsafe fn track(pal:HWND,wall:HWND){
     std::thread::spawn(move||{
         let _=CoInitializeEx(None,COINIT_MULTITHREADED);
         let ui:Option<IUIAutomation>=CoCreateInstance(&CUIAutomation,None,CLSCTX_INPROC_SERVER).ok();
+        let mut watch:Option<(usize,IUIAutomationElement,IUIAutomationEventHandler)>=None;
         while let Ok((id,rect,token))=rx.recv(){
             let h=HWND(id as _);
-            let result=ui.as_ref().and_then(|u|composer(u,h,rect));
+            let found=ui.as_ref().and_then(|u|composer(u,h,rect));
+            if let Some(u)=ui.as_ref() {
+                let same=match (&watch,&found){
+                    (Some((owner,old,_)),Some((_,el))) if *owner==id=>u.CompareElements(old,el).is_ok_and(|v|v.as_bool()),
+                    _=>false
+                };
+                if !same {
+                    if let Some((_,old,handler))=watch.take(){
+                        let _=u.RemoveAutomationEventHandler(UIA_Text_TextChangedEventId,&old,&handler);
+                    }
+                    if let Some((_,el))=&found{
+                        let handler:IUIAutomationEventHandler=EditSignal(id).into();
+                        if u.AddAutomationEventHandler(UIA_Text_TextChangedEventId,el,TreeScope_Element,None,&handler).is_ok(){
+                            watch=Some((id,el.clone(),handler));
+                        }
+                    }
+                }
+            }
+            let result=found.map(|(r,_)|r);
             // A UIA read can straddle a move. Discard that measurement.
             let stable=client(h)==Some(rect);
             if send.send((token,rect,result,stable)).is_err(){break}
@@ -98,7 +154,7 @@ unsafe fn track(pal:HWND,wall:HWND){
     let mut generation=0u64;
     let mut pending=false;
     let mut last_flags=0;
-    let mut anchor:Option<(i32,i32)>=None;
+    let mut anchor:Option<(i32,i32,i32)>=None;
     let mut motion=Motion::default();
     let mut now=Instant::now();
     let mut next_query=now;
@@ -126,14 +182,16 @@ unsafe fn track(pal:HWND,wall:HWND){
         if let Some((old,_))=previous {
             if (h.0.is_null() || h==pal || h==wall) && moving(old){h=old}
         }
-        let target=if (show&&lock)||flags&EFFECT!=0 {client(h)}else{None};
+        let target=if show||flags&EFFECT!=0 {client(h)}else{None};
         let Some(host)=target else{
+            ACTIVE.store(0,Ordering::Relaxed);
             if let (Some((old,_)),Some(point))=(previous,anchor) {
                 cached=Some((old,point,now));
             }
             hide(wall);if lock{hide(pal)}previous=None;active=false;continue
         };
         active=true;
+        ACTIVE.store(h.0 as usize,Ordering::Relaxed);
         let switched=previous.map(|p|p.0)!=Some(h);
         if switched {
             generation=generation.wrapping_add(1);
@@ -147,12 +205,12 @@ unsafe fn track(pal:HWND,wall:HWND){
         if changed || dragging {last_move=now; next_query=now;missing_since=None}
         previous=Some((h,host));
         if flags&EFFECT!=0{place(wall,host)}else{hide(wall)}
-        if !lock || !show {continue}
+        if !show {continue}
         if let Ok((token,measured,result,stable))=results.try_recv(){
             pending=false;
             if token==generation && stable && measured==host {
                 if let Some(r)=result {
-                    anchor=Some((r.right-host.left,r.top-host.top));
+                    anchor=Some((r.left-host.left,r.right-host.left,r.top-host.top));
                     missing_since=None;
                 }else if !dragging && last_move.elapsed()>Duration::from_millis(240) && missing_since.get_or_insert(now).elapsed()>Duration::from_millis(1400){
                     anchor=None;motion=Motion::default();
@@ -163,10 +221,11 @@ unsafe fn track(pal:HWND,wall:HWND){
             pending=tx.send((h.0 as usize,host,generation)).is_ok();
             next_query=now+Duration::from_millis(if last_move.elapsed()<Duration::from_millis(400){65}else{125});
         }
-        if let Some((right,top))=anchor {
+        if !lock {continue}
+        if let Some((left,right,top))=anchor {
             let mut p=RECT::default();let _=GetWindowRect(pal,&mut p);
             let size=p.right-p.left;
-            let goal=Point((right-size-24) as f64,(top-size*80/100) as f64);
+            let goal=Point(motion::dock_x(left,right,size,DOCK.load(Ordering::Relaxed)) as f64,(top-size*80/100) as f64);
             let pos=motion.step(goal,dt);
             let x=host.left+(pos.0.round() as i32).clamp(0,(host.right-host.left-size).max(0));
             let y=host.top+(pos.1.round() as i32).clamp(0,(host.bottom-host.top-size).max(0));
@@ -185,7 +244,7 @@ fn main(){
         .plugin(tauri_plugin_single_instance::init(|app,_,_|reveal(app)))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .invoke_handler(tauri::generate_handler![center,quit,configure])
+        .invoke_handler(tauri::generate_handler![center,quit,configure,activity])
         .setup(|app|{
             let pal=app.get_webview_window("pal").unwrap();
             let wall=app.get_webview_window("wall").unwrap();

@@ -60,3 +60,14 @@ mod tests{
     }
  }
 }
+
+pub fn dock_x(left:i32,right:i32,size:i32,side:u8)->i32{
+    let inset=((right-left-size)/2).clamp(0,24);
+    match side {0=>left+inset,1=>(left+right-size)/2,_=>right-size-inset}
+}
+#[test]
+fn docking(){
+    assert_eq!(dock_x(10,810,120,0),34);
+    assert_eq!(dock_x(10,810,120,1),350);
+    assert_eq!(dock_x(10,810,120,2),666);
+}
