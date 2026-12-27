@@ -1,6 +1,6 @@
 {
   "productName": "Kero Pals",
-  "version": "5.0.5",
+  "version": "5.0.6",
   "identifier": "studio.jkeroro.keropals",
   "build": {
     "frontendDist": "../dist",
@@ -10,6 +10,20 @@
   },
   "app": {
     "windows": [
+      {
+        "label": "input-fx",
+        "title": "Kero Pals · 光标特效",
+        "width": 480,
+        "height": 120,
+        "decorations": false,
+        "shadow": false,
+        "transparent": true,
+        "visible": false,
+        "resizable": false,
+        "skipTaskbar": true,
+        "focus": false,
+        "focusable": false
+      },
       {
         "label": "wall",
         "title": "Kero Pals · 聊天背景",

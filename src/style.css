@@ -268,3 +268,8 @@ aside>*{flex-shrink:0}
 .typing-settings .toggle,.typing-settings label{font-size:14px;font-weight:500}
 .typing-settings select{background:#36354f;color:#ede8ff;border-color:#615a7c;min-width:84px}
 .typing-settings select:focus-visible{outline:2px solid #c3acff}
+
+.fx-scope{padding:4px 10px;border-radius:20px;font-size:12px;background:#41375e;color:#e0d1ff}
+html[data-surface="input-fx"],html[data-surface="input-fx"] :is(body,#root,canvas){
+ width:100%;height:100%;margin:0;padding:0;background:transparent;overflow:hidden;pointer-events:none
+}

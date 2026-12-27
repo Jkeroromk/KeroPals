@@ -145,35 +145,7 @@ export function createDoudou(scene, atlas, options={}) {
       }
     }
   }
-  // Render into the same back buffer as the keys. The highlight blooms
-  // locally and the sparks drift outward, clear of the actor's face.
-  function keystroke(right,age,strength){
-    const sign=right?1:-1,x=right?218:112
-    const tint=right?'#b5f7ff':'#ffe5a5'
-    ctx.save()
-    if(age<200){
-      const t=age/200
-      ctx.globalAlpha=strength*.76*Math.sin(Math.PI*Math.sqrt(t))
-      const glow=ctx.createRadialGradient(x,285,1,x,285,37)
-      glow.addColorStop(0,'#fffefa')
-      glow.addColorStop(.38,tint)
-      glow.addColorStop(1,tint+'00')
-      ctx.fillStyle=glow
-      ctx.fillRect(x-37,248,74,74)
-    }
-    for(let i=0;i<2;i++){
-      const t=(age-i*75)/(i?370:510)
-      if(t<=0||t>=1)continue
-      const arc=1-(1-t)**2
-      ctx.globalAlpha=strength*Math.sin(t*Math.PI)**.8
-      sparkle(x+sign*((i?46:15)+(i?75:114)*arc),
-        278-(i?52:94)*arc+13*t*t,(i?9:16)*Math.sin(t*Math.PI)**.7,
-        sign*(.12+.74*t),i?'#fff9e8':tint)
-    }
-    ctx.restore()
-  }
-  let lastTap=null
-  const lives={sleep:1890,gleam:760,L:510,R:510};
+  const lives={sleep:1890,gleam:760,L:168,R:168};
   const clamp=x=>Math.max(0,Math.min(1,x));
   const ease=x=>x*x*(3-2*x);
   function travel(pose,b,ms){
@@ -233,7 +205,7 @@ export function createDoudou(scene, atlas, options={}) {
       contact(164,299,135,10,.66);
       const keys=lift(i=>+(i>=8&&i<=11));
       const pressure=['L','R'].map(side=>{
-        const cue=cues.find(m=>m.cue===side && ms-m.at<168);
+        const cue=cues.find(m=>m.cue===side);
         return cue?1-ease(clamp((ms-cue.at-33)/135)):0;
       });
       contact(139,301,43,9,(1-keys)*(.78-.62*lift(i=>+(i===16||i===18))));
@@ -260,17 +232,7 @@ export function createDoudou(scene, atlas, options={}) {
       keyboard(keys,pressure,true);
       const keyboardState=keys>.99?'up':keys>0?'moving':'away';
       if(scene.dataset.keys!==keyboardState)scene.dataset.keys=keyboardState;
-      for(const mark of cues){
-        const age=ms-mark.at
-        if(mark.cue==='L'||mark.cue==='R'){
-          const right=mark.cue==='R'
-          if(look.typingFx && look.effects!==false)keystroke(right,age,keys)
-          if(mark!==lastTap && age<100){
-            lastTap=mark
-            look.onTap?.(right,pose.action)
-          }
-        }else if(look.effects!==false)effects(mark.cue,age)
-      }
+      if(look.effects!==false)for(const m of cues)if(m.cue!=='L'&&m.cue!=='R')effects(m.cue,ms-m.at);
       display.drawImage(frame,0,0);
       paintedFX=cues.length>0;
       prior=code;

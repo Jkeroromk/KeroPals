@@ -45,23 +45,6 @@ fn keycap(right:bool, gain:f32)->Vec<u8>{
     wav
 }
 
-// A send can clear the editor and raise an edit event at the same time as
-// the stop button appears. The reply signal takes precedence for sound.
-pub fn audible(now:u32, edit:u32, generating:u32)->bool{
-    edit!=0 && now.wrapping_sub(edit)<=950 &&
-        (generating==0 || now.wrapping_sub(generating)>=1500)
-}
-
-#[test]
-fn recent_edits_are_audible_only_outside_replies(){
-    assert!(audible(2100,1900,0));
-    assert!(audible(2100,1900,500));
-    assert!(!audible(2100,1900,2000));
-    assert!(!audible(2100,0,0));
-    assert!(!audible(2100,1100,0));
-    assert!(audible(35,u32::MAX-85,0));
-}
-
 pub fn play(right:bool,volume:u8){
     if !(1..=3).contains(&volume){return}
     static BANK:OnceLock<[[Vec<u8>;2];3]>=OnceLock::new();

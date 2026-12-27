@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use std::{sync::atomic::{AtomicU8,Ordering},time::{Duration,Instant}};
 mod tap;
+mod caret;
+mod input_policy;
 mod motion; use motion::Motion; use tauri::{AppHandle, Manager};
 use windows::{core::PWSTR, Win32::{
     Foundation::{CloseHandle,RECT,HWND,POINT},
@@ -74,26 +76,9 @@ fn reveal(app:&AppHandle){
 fn center(app:AppHandle){reveal(&app)}
 #[tauri::command]
 fn quit(app:AppHandle){app.exit(0)}
-// Only the floating pet plays real typing. The settings view owns explicit
-// previews. Never double-play the two views or sonify AI responses.
 #[tauri::command]
-fn key_tap(window:tauri::WebviewWindow,right:bool,volume:u8){
-    match window.label(){
-        "main" => if !window.is_visible().unwrap_or(false){return},
-        "pal" => {
-            let last=LAST_EDIT.load(Ordering::Relaxed);
-            let host=ACTIVE.load(Ordering::Relaxed);
-            let generating=LAST_GENERATING.load(Ordering::Relaxed);
-            if host==0 || host!=INPUT_HOST.load(Ordering::Relaxed) ||
-               !tap::audible(unsafe{GetTickCount()},last,generating) ||
-               !window.is_visible().unwrap_or(false){return}
-        }
-        _=>return,
-    }
-    tap::play(right,volume);
-}
-#[tauri::command]
-fn configure(visible:bool,locked:bool,effect:bool,dock:u8,calibration:[[i32;2];2],preview:Option<usize>){
+fn configure(visible:bool,locked:bool,effect:bool,dock:u8,calibration:[[i32;2];2],preview:Option<usize>,typing_fx:bool,tap_volume:u8){
+    caret::configure(typing_fx,tap_volume);
     *OFFSETS.lock().unwrap()=calibration;
     PREVIEW.store(preview.unwrap_or(usize::MAX),Ordering::Relaxed);
     DOCK.store(dock.min(2),Ordering::Relaxed);
@@ -474,7 +459,7 @@ fn main(){
         .plugin(tauri_plugin_single_instance::init(|app,_,_|reveal(app)))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .invoke_handler(tauri::generate_handler![center,quit,configure,activity,key_tap])
+        .invoke_handler(tauri::generate_handler![center,quit,configure,activity])
         .setup(|app|{
             use tauri::{menu::{Menu,MenuItem},tray::{TrayIconBuilder,TrayIconEvent,MouseButton,MouseButtonState}};
             let open=MenuItem::with_id(app,"open","打开设置中心",true,None::<&str>)?;
@@ -494,6 +479,10 @@ fn main(){
                         reveal(tray.app_handle());
                     }
                 }).build(app)?;
+            let input=app.get_webview_window("input-fx").unwrap();
+            input.set_ignore_cursor_events(true)?;
+            let layer=input.hwnd()?.0 as usize;
+            std::thread::spawn(move||unsafe{caret::run(HWND(layer as _),input)});
             let pal=app.get_webview_window("pal").unwrap();
             let wall=app.get_webview_window("wall").unwrap();
             let claude=app.get_webview_window("wall-claude").unwrap();

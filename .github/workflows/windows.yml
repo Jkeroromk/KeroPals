@@ -2,7 +2,7 @@ name: Windows installer
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'fix/claude-codex-caret-fx']
 permissions:
   contents: read
 jobs:
@@ -20,6 +20,11 @@ jobs:
           rustc --edition 2021 --test src-tauri/src/motion.rs -o motion-tests.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\motion-tests.exe
+      - name: Test chat editor routing, caret geometry and IME event filtering
+        run: |
+          rustc --edition 2021 --test src-tauri/src/input_policy.rs -o input-tests.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\input-tests.exe
       - name: Check tap duration, volume levels and clipping
         run: |
           rustc --edition 2021 --test src-tauri/src/tap.rs -o tap-tests.exe

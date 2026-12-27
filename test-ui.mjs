@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import {chromium} from 'playwright-core'
 import {preview} from 'vite'
+import {readFileSync} from 'node:fs'
 import {scenes} from './src/state.mjs'
 
 const server=await preview({preview:{host:'127.0.0.1',port:4180,strictPort:true}})
@@ -59,7 +60,7 @@ try{
  await button('返回伙伴').click()
  await button('小橘').click()
  await button('偏好设置').click()
- const effects=page.getByRole('switch',{name:'按键柔光与星星'})
+ const effects=page.getByRole('switch',{name:'光标柔光与星星'})
  const volume=page.getByRole('combobox',{name:'键盘敲击声'})
  assert.equal(await effects.getAttribute('aria-checked'),'true')
  await effects.click()
@@ -70,11 +71,15 @@ try{
  assert.equal(await volume.inputValue(),'0')
  await effects.click()
  await volume.selectOption('1')
- const before=(await saved()).profiles
- await button('预览敲击').click()
- await page.waitForSelector('.hero .actor[data-keys=up]')
- assert.deepEqual((await saved()).profiles,before)
- console.log('Typing effect, sound controls and reward-free preview passed')
+ assert.equal(await button('预览敲击').count(),0)
+ assert.equal(await page.getByText('Claude · Codex',{exact:true}).count(),1)
+ await button('关闭').click()
+ await page.getByRole('switch',{name:'显示伙伴'}).click()
+ const state=await saved()
+ assert.equal(state.show,false)
+ assert.equal(state.typingFx,true)
+ assert.equal(state.tapVolume,1)
+ console.log('Caret effect controls persist independently from pet visibility')
  await page.waitForSelector('.hero .actor[data-pose]')
  await button('陪我工作').click()
  await page.waitForSelector('.hero .actor[data-keys=up]')
@@ -95,6 +100,38 @@ try{
  console.log('Rendered fox typing samples',samples)
  assert.ok(samples.seen>0)
  assert.equal(samples.blank,0)
+ // Use the same canvas renderer at 150% scaling, with two simulated
+ // editor coordinates on different lines. Never supply any input text.
+ const layer=await browser.newPage({viewport:{width:560,height:180},deviceScaleFactor:1.5})
+ layer.on('pageerror',e=>errors.push(e.message))
+ await layer.setContent('<body style="margin:0"><canvas style="width:560px;height:180px"></canvas></body>')
+ const source=readFileSync('src/caret-fx.mjs','utf8')
+ await layer.addScriptTag({type:'module',content:source+'\nattachCaretEffects(document.querySelector("canvas"))'})
+ await layer.waitForFunction(()=>typeof window.keroCaret==='function')
+ const result=await layer.evaluate(async()=>{
+   const canvas=document.querySelector('canvas')
+   const ctx=canvas.getContext('2d')
+   const pixels=(x,y,w,h)=>{
+     const data=ctx.getImageData(x,y,w,h).data
+     let total=0
+     for(let i=3;i<data.length;i+=4)if(data[i])total++
+     return total
+   }
+   const all=()=>pixels(0,0,canvas.width,canvas.height)
+   window.keroCaret(.25,.45)
+   const first=pixels(150,40,120,120)
+   const stray=all()-first
+   window.keroCaret()
+   const reset=all()
+   window.keroCaret(.75,.80)
+   const second=pixels(570,145,120,120)
+   const old=pixels(150,40,120,120)
+   await new Promise(r=>setTimeout(r,650))
+   return {first,stray,reset,second,old,after:all()}
+ })
+ console.log('Multi-line caret rendering at 150% DPI',result)
+ assert.ok(result.first>5&&result.second>5)
+ assert.equal(result.stray+result.reset+result.old+result.after,0)
  assert.deepEqual(errors,[])
 }finally{
  await browser?.close()

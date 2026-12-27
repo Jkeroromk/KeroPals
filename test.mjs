@@ -83,25 +83,16 @@ globalThis.document={createElement:mockCanvas}
 try{
  const host={dataset:{},querySelector:()=>({getContext:()=>screen})}
  const actor=createDoudou(host,{width:3840},{scale:2,extra:{width:2560},look:{character:'fox'}})
- let strikes=[]
- actor.dress({typingFx:true,onTap:(right,action)=>strikes.push([right,action])})
+ actor.dress({typingFx:true,onTap:()=>assert.fail('A pet animation triggered a typing sound')})
  for(const action of ['look','busy','busy','agent','busy','rest']){
-   strikes=[]
    const track=actor.startAction(action)
    for(let t=0;t<track.duration;t+=33){
      actor.paint(track,t,t)
      assert.ok(presented>0)
    }
-   const hits=track.marks.filter(m=>m.cue==='L'||m.cue==='R').map(m=>[m.cue==='R',action])
-   assert.deepEqual(strikes,hits)
  }
- assert.ok(glows>0)
- const lit=glows
- actor.dress({typingFx:false})
- const mutedLights=actor.startAction('busy')
- for(let t=0;t<mutedLights.duration;t+=33)actor.paint(mutedLights,t,t)
- assert.equal(glows,lit)
- console.log('Matched left and right taps without duplicate cues, verified glow toggle')
+ assert.equal(glows,0)
+ console.log('Pet animations produce neither input bursts nor tap callbacks')
  assert.ok(presented>100)
  console.log('Actor frame checks passed',presented)
 }finally{delete globalThis.document}
