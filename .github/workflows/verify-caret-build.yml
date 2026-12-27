@@ -31,9 +31,10 @@ jobs:
           $app = (Resolve-Path -LiteralPath 'testapp/kero-pals.exe').Path
           $source = (Resolve-Path -LiteralPath 'tests/ComposerFixture.cs').Path
           $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          $wpf = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/WPF'
           foreach ($client in @('Codex','Claude')) {
             $fixture = Join-Path $env:RUNNER_TEMP "$client.exe"
-            & $compiler /nologo /target:exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$fixture" $source
+            & $compiler /nologo /target:exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/reference:$wpf/UIAutomationClient.dll" "/reference:$wpf/UIAutomationTypes.dll" "/reference:$wpf/WindowsBase.dll" "/out:$fixture" $source
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             & $fixture $app
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
