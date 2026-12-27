@@ -18,6 +18,8 @@ static DOCK:AtomicU8=AtomicU8::new(2);
 static OFFSETS:std::sync::Mutex<[[i32;2];2]>=std::sync::Mutex::new([[0;2];2]);
 static PREVIEW:AtomicUsize=AtomicUsize::new(usize::MAX);
 static WALLS_VISIBLE:AtomicU8=AtomicU8::new(0);
+static AVAILABLE:AtomicU8=AtomicU8::new(0);
+static PREFERRED:AtomicU8=AtomicU8::new(0);
 static LAST_EDIT:AtomicU32=AtomicU32::new(0);
 static LAST_GENERATING:AtomicU32=AtomicU32::new(0);
 static ACTIVE:AtomicUsize=AtomicUsize::new(0);
@@ -36,7 +38,8 @@ struct EditSignal(usize);
 impl IUIAutomationEventHandler_Impl for EditSignal_Impl {
     fn HandleAutomationEvent(&self,sender:windows_core::Ref<IUIAutomationElement>,_:UIA_EVENT_ID)->windows_core::Result<()> {
         unsafe {
-            if self.0==ACTIVE.load(Ordering::Relaxed) && self.0==GetForegroundWindow().0 as usize && sender.as_ref().is_some_and(|el|el.CurrentHasKeyboardFocus().is_ok_and(|x|x.as_bool())) {
+            if sender.as_ref().is_some_and(|el|el.CurrentHasKeyboardFocus().is_ok_and(|x|x.as_bool()))
+                && self.0==GetForegroundWindow().0 as usize && self.0==ACTIVE.load(Ordering::Relaxed) {
                 LAST_EDIT.store(GetTickCount(),Ordering::Relaxed);
             }
         }
@@ -44,7 +47,7 @@ impl IUIAutomationEventHandler_Impl for EditSignal_Impl {
     }
 }
 #[tauri::command]
-fn activity()->(bool,u32,bool,u8) {
+fn activity()->(bool,u32,bool,u8,u8,u8) {
     unsafe{
         let now=GetTickCount();
         let mut input=LastInput{size:8,time:now};
@@ -56,7 +59,7 @@ fn activity()->(bool,u32,bool,u8) {
         let generating=LAST_GENERATING.load(Ordering::Relaxed);
         (focused!=0 && last!=0 && now.wrapping_sub(last)<2600,now.wrapping_sub(input.time),
          focused!=0 && generating!=0 && now.wrapping_sub(generating)<1500,
-         WALLS_VISIBLE.load(Ordering::Relaxed))
+         WALLS_VISIBLE.load(Ordering::Relaxed),AVAILABLE.load(Ordering::Relaxed),PREFERRED.load(Ordering::Relaxed))
     }
 }
 
@@ -245,7 +248,6 @@ unsafe fn track(pal:HWND,walls:[HWND;2],settings:HWND,view:tauri::WebviewWindow)
     let mut dive:Option<Instant>=None;
     let mut landed=None;
     let mut last_client=None;
-    let mut handoff=None;
     let mut anchors=[None;2];
     let mut last_move=now;
     let mut active=false;
@@ -264,7 +266,7 @@ unsafe fn track(pal:HWND,walls:[HWND;2],settings:HWND,view:tauri::WebviewWindow)
             }
         }
         if (flags^last_flags)&(LOCK|SHOW)!=0 {
-            previous=None;dive=None;handoff=None;landed=None;last_client=None;
+            previous=None;dive=None;landed=None;last_client=None;
             let _=view.eval("document.documentElement.classList.remove('below-edge')");
             if lock && last_flags&LOCK==0 {release_front(pal)}
             if !lock {front=None}
@@ -303,14 +305,15 @@ unsafe fn track(pal:HWND,walls:[HWND;2],settings:HWND,view:tauri::WebviewWindow)
         }
         let rects=clients.map(|w|geometry(w));
         // Calibrate a specific open client without making it take focus.
-        let preview=PREVIEW.load(Ordering::Relaxed);
-        if fg==settings && lock && preview<clients.len() && rects[preview].is_some(){
-            selected=Some(preview);
-        }
-        if selected.is_none() {selected=rects.iter().position(Option::is_some)}
+        let available=rects[0].is_some() as u8 | ((rects[1].is_some() as u8)<<1);
+        let preferred=motion::target(available,selected,None);
+        AVAILABLE.store(available,Ordering::Relaxed);
+        PREFERRED.store(preferred.unwrap_or(0) as u8,Ordering::Relaxed);
+        let preview=(fg==settings && lock).then(||PREVIEW.load(Ordering::Relaxed));
+        let target=motion::target(available,preferred,preview);
         if let Some(owner)=front {
             if !show || !fg.0.is_null() && fg!=owner ||
-               !selected.is_some_and(|i|clients[i]==owner && rects[i].is_some()){
+               !target.is_some_and(|i|clients[i]==owner){
                 release_front(pal);
                 front=None;
             }
@@ -324,18 +327,10 @@ unsafe fn track(pal:HWND,walls:[HWND;2],settings:HWND,view:tauri::WebviewWindow)
         }
         WALLS_VISIBLE.store(mask,Ordering::Relaxed);
         active=rects.iter().any(Option::is_some);
-        let Some((index,host))=selected.and_then(|i|rects[i].map(|r|(i,r))).filter(|_|show) else{
+        let Some((index,host))=target.and_then(|i|rects[i].map(|r|(i,r))).filter(|_|show) else{
             ACTIVE.store(0,Ordering::Relaxed);
-            if show && lock && previous.is_some() && active {
-                if dive.is_none(){
-                    let _=view.eval("document.documentElement.classList.add('below-edge')");
-                    dive=Some(now);
-                }
-                if handoff.get_or_insert(now).elapsed()<Duration::from_millis(350){continue}
-            }
             if lock{hide(pal)}previous=None;landed=None;continue
         };
-        handoff=None;
         let h=clients[index];
         ACTIVE.store(h.0 as usize,Ordering::Relaxed);
         let switched=previous.map(|p|p.0)!=Some(h);
@@ -358,20 +353,24 @@ unsafe fn track(pal:HWND,walls:[HWND;2],settings:HWND,view:tauri::WebviewWindow)
         }
         let changed=!switched && previous!=Some((h,host));
         let dragging=moving(h);
-        if changed || dragging {last_move=now; next_query=now;missing_since=None}
+        if changed || dragging {last_move=now; next_query=now;missing_since=None;anchor.interrupt()}
         previous=Some((h,host));
         if let Ok((token,measured,result,stable))=results.try_recv(){
             pending=false;
             if token==generation && stable && measured==host {
                 if let Some(r)=result {
                     let point=(r.left-host.left,r.right-host.left,r.top-host.top);
-                    let point=anchor.observe(point);
-                    anchors[index]=Some((h,host.right-host.left,host.bottom-host.top,point,now));
+                    if anchor.observe(point)==point {
+                        anchors[index]=Some((h,host.right-host.left,host.bottom-host.top,point,now));
+                    }
                     missing_since=None;
-                }else if !dragging && last_move.elapsed()>Duration::from_millis(240) && missing_since.get_or_insert(now).elapsed()>Duration::from_millis(1400){
-                    anchor.reset(None);anchors[index]=None;motion=Motion::default();
+                }else{
+                    anchor.interrupt();
+                    if !dragging && last_move.elapsed()>Duration::from_millis(240) && missing_since.get_or_insert(now).elapsed()>Duration::from_millis(1400){
+                        anchor.reset(None);anchors[index]=None;motion=Motion::default();
+                    }
                 }
-            }
+            }else{anchor.interrupt()}
         }
         if !pending && now>=next_query && (!dragging || anchor.current.is_none()) {
             pending=tx.send((h.0 as usize,host,generation)).is_ok();

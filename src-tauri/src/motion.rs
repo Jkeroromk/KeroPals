@@ -88,6 +88,9 @@ impl AnchorFilter {
         self.current = cached;
         self.candidate = None;
     }
+    pub fn interrupt(&mut self) {
+        self.candidate = None;
+    }
     pub fn observe(&mut self, next: Anchor) -> Anchor {
         let near = |p: Anchor| p.0.abs_diff(next.0) <= 2 &&
             p.1.abs_diff(next.1) <= 2 && p.2.abs_diff(next.2) <= 2;
@@ -123,6 +126,8 @@ fn stable_while_composing_then_follow_a_new_line() {
         assert_eq!(filter.observe((31,829,671)),start);
     }
     assert_eq!(filter.observe((30,830,640)),start);
+    filter.interrupt();
+    assert_eq!(filter.observe((30,830,640)),start);
     assert_eq!(filter.observe((30,830,641)),(30,830,641));
     filter.reset(None);
     assert_eq!(filter.observe((40,600,500)),(40,600,500));
@@ -136,4 +141,20 @@ fn offsets_are_relative_to_the_dock_in_logical_pixels() {
     assert_eq!(dock_goal(anchor,120,0,[-8,4],120),Point(24.,509.));
     assert_eq!(dock_goal(anchor,120,1,[12,-8],144),Point(368.,492.));
     assert_eq!(dock_goal(anchor,120,1,[999,-999],192),Point(670.,312.));
+}
+
+// A preview is temporary. Never write its target into foreground history.
+pub fn target(available:u8, selected:Option<usize>, preview:Option<usize>) -> Option<usize> {
+    let present = |&i:&usize| i < 2 && available & (1u8 << i) != 0;
+    preview.filter(present).or_else(|| selected.filter(present))
+        .or_else(|| (0..2).find(present))
+}
+
+#[test]
+fn preview_never_displaces_the_last_active_client() {
+    assert_eq!(target(3,Some(1),Some(0)),Some(0));
+    assert_eq!(target(3,Some(1),None),Some(1));
+    assert_eq!(target(2,Some(0),Some(0)),Some(1));
+    assert_eq!(target(1,None,None),Some(0));
+    assert_eq!(target(0,Some(0),Some(1)),None);
 }

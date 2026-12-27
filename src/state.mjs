@@ -17,7 +17,7 @@ export function normalize(raw){
  const s={...initial,...raw}
  s.size=Math.max(98,Math.min(168,Math.round(Number(s.size)||136)))
  if(![0,1,2].includes(s.dock))s.dock=2
- if(!Object.hasOwn(scenes,s.scene)||typeof s.scene!=='string')s.scene=initial.scene
+ if(typeof s.scene!=='string'||!Object.hasOwn(scenes,s.scene))s.scene=initial.scene
  if(typeof s.wall!=='boolean')s.wall=initial.wall
  s.calibration=clients.map((_,i)=>limits.map((limit,axis)=>{
    const offset=s.calibration?.[i]?.[axis]

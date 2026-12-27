@@ -53,7 +53,7 @@ function Actor({pet,action,still=false,mood='idle'}){
    function tick(now){
     if(stopped)return
     frame=requestAnimationFrame(tick)
-    if(now<next)return
+    if(now+1<next)return
     next=Math.max(next+1000/30,now+1000/30-3)
     const {action:a,mood:state}=current.current
     const trigger=a?.id===pet&&a.time!==last&&Date.now()-a.time<2200
@@ -92,10 +92,13 @@ function Landscape({s}){
 function Toggle({label,on,click}){
  return <button className="toggle" role="switch" aria-checked={on} onClick={click}>{label}<i/></button>
 }
-function Calibration({s,index,choose,patch}){
+function Calibration({s,index,choose,patch,available}){
  const pair=s.calibration[index]
  const update=next=>patch({calibration:calibrate(s.calibration,index,next)})
- const hint=!s.show?'打开「显示伙伴」后可在聊天窗口查看':!s.locked?'打开「锁定」后校准生效':'本机自动保存 · 正值向右、向下'
+ const hint=!s.show?'打开「显示伙伴」后可在聊天窗口查看'
+   :!s.locked?'打开「锁定」后校准生效'
+   :native&&!(available&(1<<index))?clients[index]+' 窗口未显示 · 当前仅预览'
+   :'本机自动保存 · 正值向右、向下'
  return <div className="calibration">
   <div className="row"><h3><Icon name="pin"/>位置校准</h3>
    <button className="reset" onClick={()=>update([0,0])} aria-label={'重置 '+clients[index]+' 的位置'}>重置位置</button>
@@ -123,6 +126,8 @@ function App(){
  const pointer=useRef(null)
  const [tab,select]=useState('伙伴')
  const [client,choose]=useState(0),[walls,setWalls]=useState(0)
+ const [available,setAvailable]=useState(0),[preferred,setPreferred]=useState(0)
+ useEffect(()=>{if(tab!=='停靠')choose(preferred)},[preferred,tab])
  const preview=tab==='停靠'?client:null
  const [dx,dy]=s.calibration[client]
  useEffect(()=>{
@@ -136,10 +141,14 @@ function App(){
    let cancelled=false,task
    async function poll(){
      try{
-       const [working,idle,generating,mask]=await invoke('activity')
+       const [working,idle,generating,mask,open,recent]=await invoke('activity')
        if(!cancelled){
          changeMood(activityMood(s,working,idle,generating))
-         if(mode==='main')setWalls(mask)
+         if(mode==='main'){
+           setWalls(mask)
+           setAvailable(open)
+           setPreferred(recent)
+         }
        }
      }finally{if(!cancelled) task=setTimeout(poll,220)}
    }
@@ -215,7 +224,7 @@ function App(){
  </section>
  <aside>
 
- {tab==='停靠'?<Calibration s={s} index={client} choose={choose} patch={patch}/>:<>
+ {tab==='停靠'?<Calibration s={s} index={client} choose={choose} patch={patch} available={available}/>:<>
  <div className="collection"><Icon name="paw"/>伙伴图鉴</div><div className="choices">{Object.entries(pals).map(([id,name])=><button key={id} aria-label={name} aria-pressed={id===s.pet} onClick={()=>{select('伙伴');patch({pet:id,action:null})}}><Actor pet={id} still/><div>{name}<small>{species[id]}</small></div>{id===s.pet&&<i><Icon name="check"/></i>}</button>)}</div>
  </>}
  <div className="row"><h3><Icon name="pin"/>输入框停靠</h3><Toggle label="锁定" on={s.locked} click={()=>patch({locked:!s.locked})}/></div>
