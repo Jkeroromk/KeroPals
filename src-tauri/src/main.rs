@@ -83,8 +83,10 @@ fn key_tap(window:tauri::WebviewWindow,right:bool,volume:u8){
         "pal" => {
             let last=LAST_EDIT.load(Ordering::Relaxed);
             let host=ACTIVE.load(Ordering::Relaxed);
-            if host==0 || host!=INPUT_HOST.load(Ordering::Relaxed) || last==0 ||
-               unsafe{GetTickCount()}.wrapping_sub(last)>950 || !window.is_visible().unwrap_or(false){return}
+            let generating=LAST_GENERATING.load(Ordering::Relaxed);
+            if host==0 || host!=INPUT_HOST.load(Ordering::Relaxed) ||
+               !tap::audible(unsafe{GetTickCount()},last,generating) ||
+               !window.is_visible().unwrap_or(false){return}
         }
         _=>return,
     }
