@@ -123,19 +123,23 @@ pub unsafe fn run(layer:HWND,view:tauri::WebviewWindow){
     let mut shown:Option<(Instant,RECT,RECT)>=None;
     let mut alternate=false;
     let mut enabled=false;
+    let mut null_since=Instant::now();
     loop{
         let timeout=if shown.is_some(){20}else if owner.0.is_null(){75}else{50};
         let event=rx.recv_timeout(Duration::from_millis(timeout)).ok();
         let now=Instant::now();
         let options=OPTIONS.load(Ordering::Relaxed);
         let fg=GetForegroundWindow();
-        if fg!=current || enabled!=(options!=0){
-            enabled=options!=0;
-            current=fg;
-            if options==0 || fg.0.is_null(){owner=HWND::default()}
-            else if fg!=owner && (owner.0.is_null() || !input_popup(fg)){
-                owner=if process_path(fg).is_some_and(|p|policy::supported(&p)){fg}else{HWND::default()};
+        let changed=fg!=current || enabled!=(options!=0);
+        if changed {null_since=now;current=fg;enabled=options!=0}
+        if !enabled {owner=HWND::default()}
+        else if fg.0.is_null(){
+            // A short gap as the IME opens must not tear down the subscription.
+            if !super::motion::keep_input_owner(!owner.0.is_null(),false,true,null_since.elapsed().as_millis()){
+                owner=HWND::default();
             }
+        }else if changed && fg!=owner && (owner.0.is_null() || !input_popup(fg)){
+            owner=if process_path(fg).is_some_and(|p|policy::supported(&p)){fg}else{HWND::default()};
         }
         let host=geometry(owner);
         if watch.as_ref().is_some_and(|w|w.owner!=owner || host.is_none()){
@@ -171,7 +175,7 @@ pub unsafe fn run(layer:HWND,view:tauri::WebviewWindow){
             }
         }
         let (Some((token,at)),Some(w))=(event,&watch) else{continue};
-        if token!=w.token || at.elapsed()>Duration::from_millis(160){continue}
+        if fg.0.is_null() || token!=w.token || at.elapsed()>Duration::from_millis(160){continue}
         let Some(r)=editor_rect(&w.editor,host) else{continue};
         let mut input=LastInput{size:8,time:0};
         if GetLastInputInfo(&mut input)==0 || !gate.accept(GetTickCount(),input.time){continue}
@@ -181,8 +185,19 @@ pub unsafe fn run(layer:HWND,view:tauri::WebviewWindow){
             tap::play(alternate,options&3);
         }
         if options&LIGHT==0{continue}
-        let Some((x,y))=anchor(&w.editor,owner,r) else{continue};
-        if GetForegroundWindow()!=fg || geometry(owner)!=Some(host) || at.elapsed()>Duration::from_millis(200){continue}
+        let mut rect=r;
+        let point=anchor(&w.editor,owner,r).or_else(||{
+            // Some renderers publish the text change just before the caret.
+            // Retry geometry once without generating another tap.
+            std::thread::sleep(Duration::from_millis(16));
+            if GetForegroundWindow()!=fg{return None}
+            rect=editor_rect(&w.editor,host)?;
+            anchor(&w.editor,owner,rect)
+        });
+        let Some((x,y))=point else{continue};
+        let r=rect;
+        if GetForegroundWindow()!=fg || geometry(owner)!=Some(host) || at.elapsed()>Duration::from_millis(200)
+            || OPTIONS.load(Ordering::Relaxed)&LIGHT==0{continue}
         let pad=(GetDpiForWindow(owner).max(96)/2) as i32;
         let area=RECT{left:(r.left-pad).max(host.left),right:(r.right+pad).min(host.right),
             top:(r.top-pad).max(host.top),bottom:(r.bottom+pad/2).min(host.bottom)};
