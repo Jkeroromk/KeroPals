@@ -32,9 +32,15 @@ jobs:
           $source = (Resolve-Path -LiteralPath 'tests/ComposerFixture.cs').Path
           $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
           $wpf = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/WPF'
+          $dir = Join-Path $env:RUNNER_TEMP 'editor-fixture'
+          nuget install Microsoft.Web.WebView2 -Version 1.0.2903.40 -Source https://api.nuget.org/v3/index.json -NonInteractive -ExcludeVersion -OutputDirectory $dir
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $lib = Get-ChildItem "$dir/Microsoft.Web.WebView2/lib/net4*/Microsoft.Web.WebView2.WinForms.dll" | Select-Object -First 1
+          Copy-Item -Path "$($lib.DirectoryName)/Microsoft.Web.WebView2.*.dll" -Destination $dir
+          Copy-Item -Path "$dir/Microsoft.Web.WebView2/runtimes/win-x64/native/WebView2Loader.dll" -Destination $dir
           foreach ($client in @('Codex','Claude')) {
-            $fixture = Join-Path $env:RUNNER_TEMP "$client.exe"
-            & $compiler /nologo /target:exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/reference:$wpf/UIAutomationClient.dll" "/reference:$wpf/UIAutomationTypes.dll" "/reference:$wpf/WindowsBase.dll" "/out:$fixture" $source
+            $fixture = Join-Path $dir "$client.exe"
+            & $compiler /nologo /platform:x64 /target:exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/reference:$wpf/UIAutomationClient.dll" "/reference:$wpf/UIAutomationTypes.dll" "/reference:$wpf/WindowsBase.dll" "/reference:$dir/Microsoft.Web.WebView2.Core.dll" "/reference:$dir/Microsoft.Web.WebView2.WinForms.dll" "/out:$fixture" $source
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             & $fixture $app
             if ($LASTEXITCODE) { exit $LASTEXITCODE }

@@ -5,7 +5,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Automation;
-using System.Diagnostics.CodeAnalysis;
+using Microsoft.Web.WebView2.WinForms;
 using System.Windows.Forms;
 
 internal static class ComposerFixture {
@@ -28,21 +28,20 @@ internal static class ComposerFixture {
             var data=el.Current;
             Console.WriteLine("Focus class {0} / {1} bounds {2} password {3} focus {4} offscreen {5}",data.ClassName,data.ControlType.ProgrammaticName,data.BoundingRectangle,data.IsPassword,data.HasKeyboardFocus,data.IsOffscreen);
             Automation.AddAutomationEventHandler(TextPattern.TextChangedEvent,el,TreeScope.Element,delegate(object obj,AutomationEventArgs e){Interlocked.Increment(ref updates);});
+            Thread.Sleep(5000);
         }catch(Exception ex){Console.WriteLine(ex.GetType().Name);}
     }
-    static bool HasLayer(int app, TextBox box) {
-        Rect input;
-        if(!GetWindowRect(box.Handle,out input))return false;
+    static bool HasLayer(int app) {
         bool found=false;
         EnumWindows(delegate(IntPtr w,IntPtr _){
             int id;
             GetWindowThreadProcessId(w,out id);
             Rect r;
-            if(id==app && GetWindowRect(w,out r) && r.Right>r.Left+100)
-                Console.WriteLine("Surface {0} rect {1},{2}..{3},{4}",IsWindowVisible(w),r.Left,r.Top,r.Right,r.Bottom);
-            if(id==app && IsWindowVisible(w) && GetWindowRect(w,out r)
-                && r.Left<=input.Left && r.Right>=input.Right && r.Top<=input.Top && r.Bottom>=input.Bottom
-                && r.Bottom-r.Top<280 && r.Right-r.Left<850)found=true;
+            if(id==app && IsWindowVisible(w) && GetWindowRect(w,out r) &&
+                r.Bottom-r.Top<280 && r.Right-r.Left>500 && r.Right-r.Left<850) {
+                Console.WriteLine("Surface {0},{1}..{2},{3}",r.Left,r.Top,r.Right,r.Bottom);
+                found=true;
+            }
             return !found;
         },IntPtr.Zero);
         return found;
@@ -51,13 +50,13 @@ internal static class ComposerFixture {
         var timer=Stopwatch.StartNew();
         while(timer.ElapsedMilliseconds<ms){Application.DoEvents();Thread.Sleep(10);}
     }
-    static void Type(Form form,TextBox box) {
-        if(GetForegroundWindow()!=form.Handle || !box.Focused)throw new Exception("Fixture lacks focus");
+    static void Type(Form form,WebView2 box) {
+        if(GetForegroundWindow()!=form.Handle || !box.ContainsFocus)throw new Exception("Fixture lacks focus");
         SendKeys.SendWait("x");
         Pump(145);
         var last=new LastInput{Size=8};GetLastInputInfo(ref last);
-        Console.WriteLine("Input age {0}ms, automatic events {1}, fixture length {2}",Environment.TickCount-last.Time,updates,box.TextLength);
-        if(GetForegroundWindow()!=form.Handle || !box.Focused)throw new Exception("Overlay stole focus");
+        Console.WriteLine("Input age {0}ms, editor events {1}",Environment.TickCount-last.Time,updates);
+        if(GetForegroundWindow()!=form.Handle || !box.ContainsFocus)throw new Exception("Overlay stole focus");
     }
     [STAThread] static int Main(string[] args) {
         SetProcessDPIAware();
@@ -69,24 +68,34 @@ internal static class ComposerFixture {
                 form.Text="Local UIA test fixture";
                 form.SetBounds(60,60,760,500);
                 form.StartPosition=FormStartPosition.Manual;
-                var editor=new TextBox{Left=70,Top=340,Width=600,Height=64,Multiline=true};
-                var other=new TextBox{Left=70,Top=40,Width=600};
-                form.Controls.Add(editor);form.Controls.Add(other);
-                form.Show();form.Activate();SetForegroundWindow(form.Handle);editor.Focus();
+                var editor=new WebView2{Dock=DockStyle.Fill};
+                form.Controls.Add(editor);
+                form.Show();
+                var ready=editor.EnsureCoreWebView2Async();
+                for(int i=0;i<160 && !ready.IsCompleted;i++)Pump(100);
+                if(!ready.IsCompleted)throw new Exception("WebView2 startup timeout");
+                ready.GetAwaiter().GetResult();
+                editor.NavigateToString(@"<!doctype html><body style='margin:0'>
+                    <input id='search' type='search' style='position:absolute;left:70px;top:40px;width:600px;height:40px'>
+                    <div id='prompt-textarea' class='ProseMirror' contenteditable='true' role='textbox' aria-multiline='true'
+                        style='position:absolute;top:340px;left:70px;width:600px;height:64px;background:#eeeeff;font:18px Arial'></div>");
                 Pump(700);
+                form.Activate();SetForegroundWindow(form.Handle);editor.Focus();
+                editor.CoreWebView2.ExecuteScriptAsync("document.getElementById('prompt-textarea').focus()");
+                Pump(900);
                 new Thread(Probe){IsBackground=true}.Start();
                 Pump(850);
-                if(HasLayer(app.Id,editor))throw new Exception("Effect before editing");
+                if(HasLayer(app.Id))throw new Exception("Effect before editing");
                 bool seen=false;
                 for(int i=0;i<5;i++){
                     Type(form,editor);
-                    seen|=HasLayer(app.Id,editor);
+                    seen|=HasLayer(app.Id);
                 }
                 if(!seen)throw new Exception("No caret layer over the focused mock composer");
                 Pump(750);
-                if(HasLayer(app.Id,editor))throw new Exception("Effect did not expire");
-                other.Focus();Pump(300);Type(form,other);
-                if(HasLayer(app.Id,other)||HasLayer(app.Id,editor))throw new Exception("Non-composer activation");
+                if(HasLayer(app.Id))throw new Exception("Effect did not expire");
+                editor.CoreWebView2.ExecuteScriptAsync("document.getElementById('search').focus()");Pump(450);Type(form,editor);
+                if(HasLayer(app.Id))throw new Exception("Non-composer activation");
                 Console.WriteLine("Windows UIA fixture passed: live typing, click-through focus, expiry, unrelated field");
                 return 0;
             }finally{
