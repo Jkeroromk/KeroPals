@@ -262,3 +262,9 @@ aside>*{flex-shrink:0}
 .axis output{text-align:center;font-size:12px;padding:4px 0}
 .sceneblock small{color:#c5bed9;font-size:11px}
 @media(max-height:730px){.calibration{gap:9px;padding-bottom:10px}}
+
+.shade article{max-height:calc(100vh - 40px);overflow-y:auto;scrollbar-width:thin}
+.typing-settings{display:grid;gap:12px;margin-top:15px}
+.typing-settings .toggle,.typing-settings label{font-size:14px;font-weight:500}
+.typing-settings select{background:#36354f;color:#ede8ff;border-color:#615a7c;min-width:84px}
+.typing-settings select:focus-visible{outline:2px solid #c3acff}

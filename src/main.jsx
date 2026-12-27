@@ -38,15 +38,20 @@ const paths={
 function Icon({name}){
  return <svg aria-hidden="true" viewBox="0 0 24 24" fill={['paw','heart'].includes(name)?'currentColor':'none'} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]}/></svg>
 }
-function Actor({pet,action,still=false,mood='idle'}){
+function Actor({pet,action,still=false,mood='idle',typingFx=false,tapVolume=0}){
  const ref=useRef(),current=useRef()
- current.current={action,mood}
+ current.current={action,mood,typingFx,tapVolume}
  useEffect(()=>{
   let stopped=false,frame
   Promise.all([load(pet),load(pet+'-extra')]).then(([atlas,extra])=>{
    if(stopped)return
    const player=createDoudou(ref.current,atlas,{extra,scale:still?1:2,look:{character:pet}})
    if(still){player.still(3);return}
+   player.look.onTap=(right,clip)=>{
+     const volume=current.current.tapVolume
+     const audible=(mode==='pal'&&clip==='busy')||(mode==='main'&&clip==='work')
+     if(native&&audible&&volume)invoke('key_tap',{right,volume}).catch(()=>{})
+   }
    player.smooth(true)
    let track,last,start=0,count=0,prior=''
    let next=0
@@ -62,6 +67,7 @@ function Actor({pet,action,still=false,mood='idle'}){
      track=player.startAction(trigger?a.type:['busy','agent'].includes(state)?state:state==='asleep'?(prior==='asleep'?'asleep':'drowsy'):['look','rest'][count++%2]);prior=state
      start=now
     }
+    if(player.look.typingFx!==current.current.typingFx)player.dress({typingFx:current.current.typingFx})
     player.paint(track,now-start,now)
    }
    tick(performance.now())
@@ -136,6 +142,8 @@ function App(){
    return ()=>window.removeEventListener('keydown',esc)
  },[])
  const [prefs,setPrefs]=useState(false),[mood,changeMood]=useState('idle')
+ const [demo,setDemo]=useState(null)
+ const previewAction=demo?.id===s.pet && demo.time>(s.action?.time||0)?demo:s.action
  useEffect(()=>{
    if(!native||mode==='wall')return
    let cancelled=false,task
@@ -200,7 +208,7 @@ function App(){
  onPointerDown={e=>{if(e.button===0){pointer.current=[e.screenX,e.screenY];e.currentTarget.setPointerCapture(e.pointerId)}}}
  onPointerMove={e=>{const p=pointer.current;if(!s.locked&&p&&e.buttons===1&&Math.hypot(p[0]-e.screenX,p[1]-e.screenY)>5){pointer.current=null;win.startDragging()}}}
  onPointerUp={e=>{if(pointer.current&&e.button===0)play('wave');pointer.current=null}}
- onPointerCancel={()=>pointer.current=null}><Actor pet={s.pet} action={s.action} mood={mood}/>{notice&&<strong>{s.action?.remaining ? s.action.remaining+' 秒后可加分' : notice}</strong>}</button>
+ onPointerCancel={()=>pointer.current=null}><Actor pet={s.pet} action={s.action} mood={mood} typingFx={s.typingFx} tapVolume={s.tapVolume}/>{notice&&<strong>{s.action?.remaining ? s.action.remaining+' 秒后可加分' : notice}</strong>}</button>
  const xp=s.profiles[s.pet]?.xp||0,lv=Math.min(50,1+Math.floor(xp/100))
  const species={doudou:'比熊犬',frog:'小青蛙',fox:'小狐狸',panda:'大熊猫'}
  return <main data-tab={tab}>
@@ -213,7 +221,7 @@ function App(){
  <div className="info"><span className="badge"><i/>{mood==='agent'?'思考中':mood==='busy'?'工作中':mood==='asleep'?'休息中':'陪伴中'}</span>
  <h1>{pals[s.pet]}<sup>Lv. {lv}</sup></h1>
  <div className="love"><Icon name="heart"/><progress max="100" value={lv===50?100:xp%100}/>{lv===50?'满级':xp%100+' / 100'}</div></div>
- <div className="dockpreview"><button aria-label="与伙伴挥手" className="hero" style={{'--align':s.dock/2,'--width':s.size*1.34+'px','--dx':dx*.4+'px','--dy':dy*.4+'px'}} onClick={()=>play('wave')}><Actor pet={s.pet} action={s.action} mood={mood}/></button>
+ <div className="dockpreview"><button aria-label="与伙伴挥手" className="hero" style={{'--align':s.dock/2,'--width':s.size*1.34+'px','--dx':dx*.4+'px','--dy':dy*.4+'px'}} onClick={()=>play('wave')}><Actor pet={s.pet} action={previewAction} mood={mood} typingFx={s.typingFx} tapVolume={s.tapVolume}/></button>
  {tab==="停靠"&&<div className="prompt"><Icon name="plus"/><span>今天想聊点什么？</span><Icon name="mic"/><b><Icon name="up"/></b></div>}</div>
  {notice&&<strong>{notice}</strong>}
  <div className="actions">{Object.entries({wave:['挥挥手','wave'],work:['陪我工作','keyboard'],nap:['打个盹','moon']}).map(([id,[name,icon]])=><button key={id} onClick={()=>play(id)}><Icon name={icon}/>{name}</button>)}</div></div>
@@ -248,6 +256,16 @@ function App(){
  <div className="row"><h3>偏好设置</h3><button aria-label="关闭" onClick={()=>setPrefs(false)}>✕</button></div>
  <hr/><Toggle label="自动检查更新" on={s.auto} click={()=>patch({auto:!s.auto})}/>
  <div className="row sleepy"><p>{status||'当前版本 '+version}</p><button className="gear" disabled={busy} onClick={()=>upgrade(!!update)}>{update?'安装并重启':'检查更新'}</button></div>
+ <hr/><div className="row"><h3>打字特效</h3><button className="gear" onClick={()=>{setPrefs(false);select('互动');setDemo({id:s.pet,type:'work',time:Date.now()})}}>预览敲击</button></div>
+ <div className="typing-settings">
+ <Toggle label="按键柔光与星星" on={s.typingFx} click={()=>patch({typingFx:!s.typingFx})}/>
+ <label className="row">键盘敲击声<select aria-label="键盘敲击声" value={s.tapVolume} onChange={e=>{
+   const volume=Number(e.target.value)
+   patch({tapVolume:volume})
+   if(native&&volume)invoke('key_tap',{right:false,volume}).catch(()=>{})
+ }}>{['静音','轻柔','适中','清脆'].map((v,i)=><option key={v} value={i}>{v}</option>)}</select></label>
+ <p>声音跟随伙伴敲击的节奏。AI 回复时保持安静。</p>
+ </div>
  <hr/><h4>互动与成长</h4><p>挥手、工作和打盹分别增加 2、4、3 点好感。每项互动冷却 30 秒，每只伙伴每天最多获得 60 点。</p>
  <h4>输入与隐私</h4><p>只使用输入框的位置、编辑变更通知和系统空闲时长。不会读取对话内容或记录按键。</p></article></div>}
  </main>

@@ -158,3 +158,20 @@ fn preview_never_displaces_the_last_active_client() {
     assert_eq!(target(1,None,None),Some(0));
     assert_eq!(target(0,Some(0),Some(1)),None);
 }
+
+// Only an existing chat host can lend focus to a transient IME surface.
+// A real app switch must demote both overlays on the very next tick.
+pub fn keep_input_owner(chat:bool, ime:bool, null:bool, gap_ms:u128)->bool {
+    chat && (ime || (null && gap_ms < 150))
+}
+
+#[test]
+fn chinese_candidates_do_not_cycle_the_foreground_band() {
+    for _ in 0..100 {
+        assert!(keep_input_owner(true,true,false,500));
+        assert!(keep_input_owner(true,false,true,12));
+    }
+    assert!(!keep_input_owner(true,false,false,1));
+    assert!(!keep_input_owner(true,false,true,150));
+    assert!(!keep_input_owner(false,true,false,12));
+}
