@@ -6,7 +6,7 @@
   "license": "SEE LICENSE IN LICENSE",
   "scripts": {
     "dev": "vite --port 5173 --strictPort",
-    "build": "vite build",
+    "build": "vite build && node verify-scenes.mjs",
     "test": "node test.mjs",
     "tauri": "tauri"
   },
