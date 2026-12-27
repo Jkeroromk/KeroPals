@@ -6,7 +6,7 @@ import {getCurrentWindow,LogicalSize} from '@tauri-apps/api/window'
 import {check} from '@tauri-apps/plugin-updater'
 import {relaunch} from '@tauri-apps/plugin-process'
 import {createDoudou} from '../Doudou-Preview/source/player'
-import {initial,pals,interact,normalize,activityMood} from './state.mjs'
+import {initial,pals,interact,normalize,activityMood,scenes,clients,limits,applyScene,calibrate,sceneStatus} from './state.mjs'
 import './style.css'
 import {version} from '../package.json'
 
@@ -21,7 +21,6 @@ function load(src){
  img.src='/'+src+'.webp'
  return img.decode().then(()=>img)
 }
-const scenes={sakura:'樱花',rain:'雨夜',stars:'星空',snow:'初雪',forest:'森林',aurora:'极光'}
 const paths={
  paw:'M9 11Q12 8 15 11L20 17Q21 22 16 21Q12 19 8 21Q3 22 4 17Z M3 8a1.35 1.9 0 1 0 .1 0 M9 3a1.4 2.2 0 1 0 .1 0 M15 3a1.4 2.2 0 1 0 .1 0 M21 8a1.35 1.9 0 1 0 .1 0',
  heart:'M12 21L3 12C-2 4 8 0 12 7C16 0 26 4 21 12Z',
@@ -43,15 +42,20 @@ function Actor({pet,action,still=false,mood='idle'}){
  const ref=useRef(),current=useRef()
  current.current={action,mood}
  useEffect(()=>{
-  let stopped=false,timer
+  let stopped=false,frame
   Promise.all([load(pet),load(pet+'-extra')]).then(([atlas,extra])=>{
    if(stopped)return
    const player=createDoudou(ref.current,atlas,{extra,scale:still?1:2,look:{character:pet}})
    if(still){player.still(3);return}
    player.smooth(true)
    let track,last,start=0,count=0,prior=''
-   function tick(){
-    const now=performance.now(),{action:a,mood:state}=current.current
+   let next=0
+   function tick(now){
+    if(stopped)return
+    frame=requestAnimationFrame(tick)
+    if(now+1<next)return
+    next=Math.max(next+1000/30,now+1000/30-3)
+    const {action:a,mood:state}=current.current
     const trigger=a?.id===pet&&a.time!==last&&Date.now()-a.time<2200
     if(trigger||state!==prior||!track||now-start>=track.duration){
      last=a?.time
@@ -59,11 +63,10 @@ function Actor({pet,action,still=false,mood='idle'}){
      start=now
     }
     player.paint(track,now-start,now)
-    timer=setTimeout(tick,mode==='wall'?50:33)
    }
-   tick()
+   tick(performance.now())
   }).catch(()=>{if(ref.current)ref.current.innerText='角色加载失败'})
-  return ()=>{stopped=true;clearTimeout(timer)}
+  return ()=>{stopped=true;cancelAnimationFrame(frame)}
  },[pet,still])
  return <span className="actor" ref={ref}><canvas/></span>
 }
@@ -89,10 +92,44 @@ function Landscape({s}){
 function Toggle({label,on,click}){
  return <button className="toggle" role="switch" aria-checked={on} onClick={click}>{label}<i/></button>
 }
+function Calibration({s,index,choose,patch,available}){
+ const pair=s.calibration[index]
+ const update=next=>patch({calibration:calibrate(s.calibration,index,next)})
+ const hint=!s.show?'打开「显示伙伴」后可在聊天窗口查看'
+   :!s.locked?'打开「锁定」后校准生效'
+   :native&&!(available&(1<<index))?clients[index]+' 窗口未显示 · 当前仅预览'
+   :'本机自动保存 · 正值向右、向下'
+ return <div className="calibration">
+  <div className="row"><h3><Icon name="pin"/>位置校准</h3>
+   <button className="reset" onClick={()=>update([0,0])} aria-label={'重置 '+clients[index]+' 的位置'}>重置位置</button>
+  </div>
+  <div className="targets" role="group" aria-label="校准应用">
+   {clients.map((client,i)=><button key={client} aria-pressed={index===i} onClick={()=>choose(i)}>{client}</button>)}
+  </div>
+  {['水平','垂直'].map((name,axis)=>{
+   const n=pair[axis],max=limits[axis]
+   const move=value=>update(pair.map((old,i)=>i===axis?value:old))
+   return <div className="axis" key={name}>
+    <span>{name}</span>
+    <button aria-label={axis?'上移 1 像素':'左移 1 像素'} disabled={n===-max} onClick={()=>move(n-1)}>−</button>
+    <input aria-label={name+'偏移'} type="range" min={-max} max={max} step="1" value={n}
+     style={{'--fill':(n/max+1)*50+'%'}} onChange={e=>move(Number(e.target.value))}/>
+    <button aria-label={axis?'下移 1 像素':'右移 1 像素'} disabled={n===max} onClick={()=>move(n+1)}>+</button>
+    <output>{n>0?'+':''}{n} px</output>
+   </div>
+  })}
+  <p>{hint}</p>
+ </div>
+}
 function App(){
  const [s,set]=useState(read),[notice,say]=useState(''),[status,report]=useState(''),[busy,wait]=useState(false),[update,offer]=useState(null)
  const pointer=useRef(null)
  const [tab,select]=useState('伙伴')
+ const [client,choose]=useState(0),[walls,setWalls]=useState(0)
+ const [available,setAvailable]=useState(0),[preferred,setPreferred]=useState(0)
+ useEffect(()=>{if(tab!=='停靠')choose(preferred)},[preferred,tab])
+ const preview=tab==='停靠'?client:null
+ const [dx,dy]=s.calibration[client]
  useEffect(()=>{
    function esc(e){if(e.key==='Escape'){setPrefs(false);select('伙伴')}}
    window.addEventListener('keydown',esc)
@@ -104,8 +141,15 @@ function App(){
    let cancelled=false,task
    async function poll(){
      try{
-       const [working,idle,generating]=await invoke('activity')
-       if(!cancelled)changeMood(activityMood(s,working,idle,generating))
+       const [working,idle,generating,mask,open,recent]=await invoke('activity')
+       if(!cancelled){
+         changeMood(activityMood(s,working,idle,generating))
+         if(mode==='main'){
+           setWalls(mask)
+           setAvailable(open)
+           setPreferred(recent)
+         }
+       }
      }finally{if(!cancelled) task=setTimeout(poll,220)}
    }
    poll()
@@ -125,8 +169,8 @@ function App(){
   if(mode==='pal')win.setSize(new LogicalSize(s.size,s.size))
  },[s.size])
  useEffect(()=>{
-  if(native&&mode==='main')invoke('configure',{visible:s.show,locked:s.locked,effect:s.wall,dock:s.dock}).catch(e=>say(String(e)))
- },[s.show,s.locked,s.wall,s.dock])
+  if(native&&mode==='main')invoke('configure',{visible:s.show,locked:s.locked,effect:s.wall,dock:s.dock,calibration:s.calibration,preview}).catch(e=>say(String(e)))
+ },[s.show,s.locked,s.wall,s.dock,s.calibration,preview])
  useEffect(()=>{
   const a=s.action
   if(!a||a.id!==s.pet||Date.now()-a.time>2000)return
@@ -169,21 +213,24 @@ function App(){
  <div className="info"><span className="badge"><i/>{mood==='agent'?'思考中':mood==='busy'?'工作中':mood==='asleep'?'休息中':'陪伴中'}</span>
  <h1>{pals[s.pet]}<sup>Lv. {lv}</sup></h1>
  <div className="love"><Icon name="heart"/><progress max="100" value={lv===50?100:xp%100}/>{lv===50?'满级':xp%100+' / 100'}</div></div>
- <div className="dockpreview"><button aria-label="与伙伴挥手" className="hero" style={{'--align':s.dock/2,'--width':s.size*1.34+'px'}} onClick={()=>play('wave')}><Actor pet={s.pet} action={s.action} mood={mood}/></button>
+ <div className="dockpreview"><button aria-label="与伙伴挥手" className="hero" style={{'--align':s.dock/2,'--width':s.size*1.34+'px','--dx':dx*.4+'px','--dy':dy*.4+'px'}} onClick={()=>play('wave')}><Actor pet={s.pet} action={s.action} mood={mood}/></button>
  {tab==="停靠"&&<div className="prompt"><Icon name="plus"/><span>今天想聊点什么？</span><Icon name="mic"/><b><Icon name="up"/></b></div>}</div>
  {notice&&<strong>{notice}</strong>}
  <div className="actions">{Object.entries({wave:['挥挥手','wave'],work:['陪我工作','keyboard'],nap:['打个盹','moon']}).map(([id,[name,icon]])=><button key={id} onClick={()=>play(id)}><Icon name={icon}/>{name}</button>)}</div></div>
  <div className="sceneblock">
- <div className="row"><h3><Icon name="image"/>聊天背景</h3><Toggle label="动态背景" on={s.wall} click={()=>patch({wall:!s.wall})}/></div>
- <div className="scenes">{Object.entries(scenes).map(([id,name])=><button key={id} aria-pressed={s.scene===id} onClick={()=>patch({scene:id})}><span style={{backgroundImage:'url(/scn-'+id+'.webp)'}}>{s.scene===id&&<i><Icon name="check"/></i>}</span><em>{name}</em></button>)}</div>
+ <div className="row"><h3><Icon name="image"/>聊天背景</h3><small role="status">{native?sceneStatus(s.wall,walls):'仅预览'}</small><Toggle label="动态背景" on={s.wall} click={()=>patch({wall:!s.wall})}/></div>
+ <div className="scenes">{Object.entries(scenes).map(([id,name])=><button key={id} aria-pressed={s.wall&&s.scene===id} onClick={()=>patch(applyScene(id))}><span style={{backgroundImage:'url(/scn-'+id+'.webp)'}}>{s.wall&&s.scene===id&&<i><Icon name="check"/></i>}</span><em>{name}</em></button>)}</div>
  </div>
  </section>
  <aside>
 
+ {tab==='停靠'?<Calibration s={s} index={client} choose={choose} patch={patch} available={available}/>:<>
  <div className="collection"><Icon name="paw"/>伙伴图鉴</div><div className="choices">{Object.entries(pals).map(([id,name])=><button key={id} aria-label={name} aria-pressed={id===s.pet} onClick={()=>{select('伙伴');patch({pet:id,action:null})}}><Actor pet={id} still/><div>{name}<small>{species[id]}</small></div>{id===s.pet&&<i><Icon name="check"/></i>}</button>)}</div>
+ </>}
  <div className="row"><h3><Icon name="pin"/>输入框停靠</h3><Toggle label="锁定" on={s.locked} click={()=>patch({locked:!s.locked})}/></div>
  <div className="positions">{['左侧','居中','右侧'].map((name,i)=><button key={name} aria-pressed={s.locked&&i===s.dock} onClick={()=>{select('停靠');patch({dock:i,locked:true})}}><span className={'dockicon d'+i}/>{name}</button>)}</div>
- <p>{s.locked?'跟随 ChatGPT 和 Claude 的聊天输入框':'自由拖动伙伴，选择停靠位置即可重新锁定'}</p>
+ <div className="row dock-tip"><p>{s.locked?'跟随聊天输入框':'自由拖动，选停靠位置可锁定'}</p>
+ <button onClick={()=>select(tab==='停靠'?'伙伴':'停靠')}>{tab==='停靠'?'返回伙伴':'位置校准'}</button></div>
  <div className="row measure">伙伴大小<output>{s.size} px</output></div>
  <input aria-label="伙伴大小" type="range" min="98" max="168" step="1" style={{'--fill':(s.size-98)/70*100+'%'}} value={s.size} onChange={e=>{select('停靠');patch({size:+e.target.value})}}/>
  <div className="row limits"><span>98 px</span><span>168 px</span></div>

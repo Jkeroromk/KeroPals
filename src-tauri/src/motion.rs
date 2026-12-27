@@ -72,3 +72,89 @@ fn docking(){
     assert_eq!(dock_x(10,810,120,1),350);
     assert_eq!(dock_x(10,810,120,2),666);
 }
+
+
+pub type Anchor = (i32, i32, i32);
+
+// A composition update can briefly return the editor instead of its frame.
+// Hold the last good position until a real layout change survives a second read.
+#[derive(Default)]
+pub struct AnchorFilter {
+    pub current: Option<Anchor>,
+    candidate: Option<Anchor>,
+}
+impl AnchorFilter {
+    pub fn reset(&mut self, cached: Option<Anchor>) {
+        self.current = cached;
+        self.candidate = None;
+    }
+    pub fn interrupt(&mut self) {
+        self.candidate = None;
+    }
+    pub fn observe(&mut self, next: Anchor) -> Anchor {
+        let near = |p: Anchor| p.0.abs_diff(next.0) <= 2 &&
+            p.1.abs_diff(next.1) <= 2 && p.2.abs_diff(next.2) <= 2;
+        if let Some(old) = self.current {
+            if near(old) {
+                self.candidate = None;
+                return old;
+            }
+            if !self.candidate.is_some_and(near) {
+                self.candidate = Some(next);
+                return old;
+            }
+        }
+        self.reset(Some(next));
+        next
+    }
+}
+
+pub fn dock_goal((left,right,top): Anchor, size:i32, side:u8, offset:[i32;2], dpi:u32) -> Point {
+    let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
+    let dx = offset[0].clamp(-160,160) as f64 * scale;
+    let dy = offset[1].clamp(-96,96) as f64 * scale;
+    Point(dock_x(left,right,size,side) as f64 + dx, (top-size*80/100) as f64 + dy)
+}
+
+#[test]
+fn stable_while_composing_then_follow_a_new_line() {
+    let mut filter = AnchorFilter::default();
+    let start = (30,830,670);
+    assert_eq!(filter.observe(start),start);
+    for _ in 0..30 {
+        assert_eq!(filter.observe((30,830,656)),start);
+        assert_eq!(filter.observe((31,829,671)),start);
+    }
+    assert_eq!(filter.observe((30,830,640)),start);
+    filter.interrupt();
+    assert_eq!(filter.observe((30,830,640)),start);
+    assert_eq!(filter.observe((30,830,641)),(30,830,641));
+    filter.reset(None);
+    assert_eq!(filter.observe((40,600,500)),(40,600,500));
+}
+
+#[test]
+fn offsets_are_relative_to_the_dock_in_logical_pixels() {
+    let anchor = (10,810,600);
+    assert_eq!(dock_goal(anchor,120,1,[0,0],0),Point(350.,504.));
+    assert_eq!(dock_goal(anchor,120,2,[12,-8],96),Point(678.,496.));
+    assert_eq!(dock_goal(anchor,120,0,[-8,4],120),Point(24.,509.));
+    assert_eq!(dock_goal(anchor,120,1,[12,-8],144),Point(368.,492.));
+    assert_eq!(dock_goal(anchor,120,1,[999,-999],192),Point(670.,312.));
+}
+
+// A preview is temporary. Never write its target into foreground history.
+pub fn target(available:u8, selected:Option<usize>, preview:Option<usize>) -> Option<usize> {
+    let present = |&i:&usize| i < 2 && available & (1u8 << i) != 0;
+    preview.filter(present).or_else(|| selected.filter(present))
+        .or_else(|| (0..2).find(present))
+}
+
+#[test]
+fn preview_never_displaces_the_last_active_client() {
+    assert_eq!(target(3,Some(1),Some(0)),Some(0));
+    assert_eq!(target(3,Some(1),None),Some(1));
+    assert_eq!(target(2,Some(0),Some(0)),Some(1));
+    assert_eq!(target(1,None,None),Some(0));
+    assert_eq!(target(0,Some(0),Some(1)),None);
+}

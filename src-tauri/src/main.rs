@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use std::{sync::atomic::{AtomicU8,Ordering},time::{Duration,Instant}};
-mod motion; use motion::{Motion,Point}; use tauri::{AppHandle, Manager};
+mod motion; use motion::Motion; use tauri::{AppHandle, Manager};
 use windows::{core::PWSTR, Win32::{
     Foundation::{CloseHandle,RECT,HWND,POINT},
     Graphics::Gdi::ClientToScreen,
@@ -15,13 +15,21 @@ static FLAGS:AtomicU8=AtomicU8::new(0);
 // Observe edit notifications only. No key codes or input values are requested.
 use std::sync::atomic::{AtomicU32,AtomicUsize};
 static DOCK:AtomicU8=AtomicU8::new(2);
+static OFFSETS:std::sync::Mutex<[[i32;2];2]>=std::sync::Mutex::new([[0;2];2]);
+static PREVIEW:AtomicUsize=AtomicUsize::new(usize::MAX);
+static WALLS_VISIBLE:AtomicU8=AtomicU8::new(0);
+static AVAILABLE:AtomicU8=AtomicU8::new(0);
+static PREFERRED:AtomicU8=AtomicU8::new(0);
 static LAST_EDIT:AtomicU32=AtomicU32::new(0);
 static LAST_GENERATING:AtomicU32=AtomicU32::new(0);
 static ACTIVE:AtomicUsize=AtomicUsize::new(0);
 #[repr(C)]
 struct LastInput { size:u32, time:u32 }
 #[link(name="user32")]
-extern "system" {fn GetLastInputInfo(data:*mut LastInput)->i32;}
+extern "system" {
+    fn GetLastInputInfo(data:*mut LastInput)->i32;
+    fn GetDpiForWindow(hwnd:HWND)->u32;
+}
 #[link(name="kernel32")]
 extern "system" {fn GetTickCount()->u32;}
 
@@ -30,7 +38,8 @@ struct EditSignal(usize);
 impl IUIAutomationEventHandler_Impl for EditSignal_Impl {
     fn HandleAutomationEvent(&self,sender:windows_core::Ref<IUIAutomationElement>,_:UIA_EVENT_ID)->windows_core::Result<()> {
         unsafe {
-            if self.0==GetForegroundWindow().0 as usize && sender.as_ref().is_some_and(|el|el.CurrentHasKeyboardFocus().is_ok_and(|x|x.as_bool())) {
+            if sender.as_ref().is_some_and(|el|el.CurrentHasKeyboardFocus().is_ok_and(|x|x.as_bool()))
+                && self.0==GetForegroundWindow().0 as usize && self.0==ACTIVE.load(Ordering::Relaxed) {
                 LAST_EDIT.store(GetTickCount(),Ordering::Relaxed);
             }
         }
@@ -38,17 +47,19 @@ impl IUIAutomationEventHandler_Impl for EditSignal_Impl {
     }
 }
 #[tauri::command]
-fn activity()->(bool,u32,bool) {
+fn activity()->(bool,u32,bool,u8,u8,u8) {
     unsafe{
         let now=GetTickCount();
         let mut input=LastInput{size:8,time:now};
         GetLastInputInfo(&mut input);
         let last=LAST_EDIT.load(Ordering::Relaxed);
         let focused=ACTIVE.load(Ordering::Relaxed);
-        let here=focused!=0 && focused==GetForegroundWindow().0 as usize;
+        // Focus was checked at the edit event. An IME popup between two
+        // polls must not interrupt the current typing clip.
         let generating=LAST_GENERATING.load(Ordering::Relaxed);
-        (here && last!=0 && now.wrapping_sub(last)<2600,now.wrapping_sub(input.time),
-         focused!=0 && generating!=0 && now.wrapping_sub(generating)<1500)
+        (focused!=0 && last!=0 && now.wrapping_sub(last)<2600,now.wrapping_sub(input.time),
+         focused!=0 && generating!=0 && now.wrapping_sub(generating)<1500,
+         WALLS_VISIBLE.load(Ordering::Relaxed),AVAILABLE.load(Ordering::Relaxed),PREFERRED.load(Ordering::Relaxed))
     }
 }
 
@@ -62,7 +73,9 @@ fn center(app:AppHandle){reveal(&app)}
 #[tauri::command]
 fn quit(app:AppHandle){app.exit(0)}
 #[tauri::command]
-fn configure(visible:bool,locked:bool,effect:bool,dock:u8){
+fn configure(visible:bool,locked:bool,effect:bool,dock:u8,calibration:[[i32;2];2],preview:Option<usize>){
+    *OFFSETS.lock().unwrap()=calibration;
+    PREVIEW.store(preview.unwrap_or(usize::MAX),Ordering::Relaxed);
     DOCK.store(dock.min(2),Ordering::Relaxed);
     FLAGS.store(visible as u8 * SHOW | locked as u8 * LOCK | effect as u8 * EFFECT,Ordering::Relaxed)
 }
@@ -145,22 +158,34 @@ unsafe fn generating(ui:&IUIAutomation,edit:&IUIAutomationElement)->windows_core
 unsafe fn hide(h:HWND){
     if IsWindowVisible(h).as_bool(){let _=ShowWindowAsync(h,SW_HIDE);}
 }
-// Insert immediately above the client, below other applications. Never activate it.
+// A docked pet stays above the active client during IME repaints. Change
+// bands only on focus transitions, never raise it repeatedly over popups.
+unsafe fn release_front(pal:HWND) {
+    let _=SetWindowPos(pal,Some(HWND_NOTOPMOST),0,0,0,0,
+        SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS|SWP_NOOWNERZORDER);
+}
+// None means foreground/free placement. Otherwise sit just above the client.
 unsafe fn place(h:HWND,r:RECT,below:Option<HWND>){
     let mut old=RECT::default();
     let prev=below.and_then(|b|GetWindow(b,GW_HWNDPREV).ok()).unwrap_or(HWND_TOP);
-    let ordered=below.is_some() && prev==h;
-    if ordered && GetWindowRect(h,&mut old).is_ok() && old==r && IsWindowVisible(h).as_bool(){return}
+    let ordered=if below.is_none(){
+        GetWindowLongW(h,GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0!=0
+    }else{prev==h};
+    let visible=IsWindowVisible(h).as_bool();
+    let unchanged=GetWindowRect(h,&mut old).is_ok() && old==r;
+    if ordered && unchanged && visible{return}
     let after=if below.is_none(){HWND_TOPMOST}
         else if prev!=HWND_TOP && GetWindowLongW(prev,GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0!=0 {HWND_TOP}
         else{prev};
-    let mut flags=SWP_NOACTIVATE|SWP_SHOWWINDOW|SWP_ASYNCWINDOWPOS|SWP_NOOWNERZORDER;
+    let mut flags=SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS|SWP_NOOWNERZORDER;
+    if !visible {flags|=SWP_SHOWWINDOW}
+    if unchanged {flags|=SWP_NOMOVE|SWP_NOSIZE}
     if ordered {flags|=SWP_NOZORDER}
     let _=SetWindowPos(h,Some(after),r.left,r.top,r.right-r.left,r.bottom-r.top,flags);
 }
 // Run potentially blocking accessibility calls separately from window placement.
 type Request=(usize,RECT,u64);
-unsafe fn track(pal:HWND,walls:[HWND;2],view:tauri::WebviewWindow){
+unsafe fn track(pal:HWND,walls:[HWND;2],settings:HWND,view:tauri::WebviewWindow){
     let (tx,rx)=std::sync::mpsc::channel::<Request>();
     let (send,results)=std::sync::mpsc::channel();
     std::thread::spawn(move||{
@@ -184,6 +209,8 @@ unsafe fn track(pal:HWND,walls:[HWND;2],view:tauri::WebviewWindow){
                 }
                 let same=match (&watch,&found){
                     (Some((owner,old,_)),Some((_,el))) if *owner==id=>u.CompareElements(old,el).is_ok_and(|v|v.as_bool()),
+                    // A single failed lookup need not detach the live editor.
+                    (Some((owner,_,_)),None)=>*owner==id,
                     _=>false
                 };
                 if !same {
@@ -208,7 +235,8 @@ unsafe fn track(pal:HWND,walls:[HWND;2],view:tauri::WebviewWindow){
     let mut generation=0u64;
     let mut pending=false;
     let mut last_flags=0;
-    let mut anchor:Option<(i32,i32,i32)>=None;
+    let mut anchor=motion::AnchorFilter::default();
+    let mut front=None;
     let mut motion=Motion::default();
     let mut now=Instant::now();
     let mut next_query=now;
@@ -220,7 +248,6 @@ unsafe fn track(pal:HWND,walls:[HWND;2],view:tauri::WebviewWindow){
     let mut dive:Option<Instant>=None;
     let mut landed=None;
     let mut last_client=None;
-    let mut handoff=None;
     let mut anchors=[None;2];
     let mut last_move=now;
     let mut active=false;
@@ -239,9 +266,10 @@ unsafe fn track(pal:HWND,walls:[HWND;2],view:tauri::WebviewWindow){
             }
         }
         if (flags^last_flags)&(LOCK|SHOW)!=0 {
-            previous=None;dive=None;handoff=None;landed=None;last_client=None;
+            previous=None;dive=None;landed=None;last_client=None;
             let _=view.eval("document.documentElement.classList.remove('below-edge')");
-            if lock {let _=SetWindowPos(pal,Some(HWND_NOTOPMOST),0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS);}
+            if lock && last_flags&LOCK==0 {release_front(pal)}
+            if !lock {front=None}
         }
         last_flags=flags;
         let fg=GetForegroundWindow();
@@ -261,6 +289,10 @@ unsafe fn track(pal:HWND,walls:[HWND;2],view:tauri::WebviewWindow){
                 let mut class=[0u16;64];
                 let n=GetClassNameW(w,&mut class) as usize;
                 if !String::from_utf16_lossy(&class[..n]).starts_with("Chrome_WidgetWin_"){continue}
+                // Ignore temporary tool and owned popup windows, including
+                // Chromium input suggestions belonging to the same process.
+                if GetWindowLongW(w,GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0!=0 ||
+                   GetWindow(w,GW_OWNER).is_ok_and(|owner|!owner.0.is_null()){continue}
                 if let Some(i)=kind(w) {
                     if found[i].0.is_null() && geometry(w).is_some(){found[i]=w}
                 }
@@ -272,24 +304,33 @@ unsafe fn track(pal:HWND,walls:[HWND;2],view:tauri::WebviewWindow){
             clients=found;
         }
         let rects=clients.map(|w|geometry(w));
+        // Calibrate a specific open client without making it take focus.
+        let available=rects[0].is_some() as u8 | ((rects[1].is_some() as u8)<<1);
+        let preferred=motion::target(available,selected,None);
+        AVAILABLE.store(available,Ordering::Relaxed);
+        PREFERRED.store(preferred.unwrap_or(0) as u8,Ordering::Relaxed);
+        let preview=(fg==settings && lock).then(||PREVIEW.load(Ordering::Relaxed));
+        let target=motion::target(available,preferred,preview);
+        if let Some(owner)=front {
+            if !show || !fg.0.is_null() && fg!=owner ||
+               !target.is_some_and(|i|clients[i]==owner){
+                release_front(pal);
+                front=None;
+            }
+        }
+        let mut mask=0;
         for i in 0..2 {
             if let Some(r)=rects[i].filter(|_|flags&EFFECT!=0){
                 place(walls[i],r,Some(clients[i]));
+                if IsWindowVisible(walls[i]).as_bool(){mask|=1<<i}
             }else{hide(walls[i])}
         }
+        WALLS_VISIBLE.store(mask,Ordering::Relaxed);
         active=rects.iter().any(Option::is_some);
-        let Some((index,host))=selected.and_then(|i|rects[i].map(|r|(i,r))).filter(|_|show) else{
+        let Some((index,host))=target.and_then(|i|rects[i].map(|r|(i,r))).filter(|_|show) else{
             ACTIVE.store(0,Ordering::Relaxed);
-            if show && lock && previous.is_some() && active {
-                if dive.is_none(){
-                    let _=view.eval("document.documentElement.classList.add('below-edge')");
-                    dive=Some(now);
-                }
-                if handoff.get_or_insert(now).elapsed()<Duration::from_millis(350){continue}
-            }
             if lock{hide(pal)}previous=None;landed=None;continue
         };
-        handoff=None;
         let h=clients[index];
         ACTIVE.store(h.0 as usize,Ordering::Relaxed);
         let switched=previous.map(|p|p.0)!=Some(h);
@@ -303,47 +344,54 @@ unsafe fn track(pal:HWND,walls:[HWND;2],view:tauri::WebviewWindow){
             }
             last_client=Some(index);
             landed=None;
-            anchor=anchors[index].and_then(|(owner,width,height,point,when):(HWND,i32,i32,(i32,i32,i32),Instant)|{
+            anchor.reset(anchors[index].and_then(|(owner,width,height,point,when):(HWND,i32,i32,(i32,i32,i32),Instant)|{
                 (owner==h && width==host.right-host.left && height==host.bottom-host.top &&
                  when.elapsed()<Duration::from_secs(30)).then_some(point)
-            });
+            }));
             missing_since=None;motion=Motion::default();next_query=now;
             if lock && dive.is_none(){hide(pal)}
         }
         let changed=!switched && previous!=Some((h,host));
         let dragging=moving(h);
-        if changed || dragging {last_move=now; next_query=now;missing_since=None}
+        if changed || dragging {last_move=now; next_query=now;missing_since=None;anchor.interrupt()}
         previous=Some((h,host));
         if let Ok((token,measured,result,stable))=results.try_recv(){
             pending=false;
             if token==generation && stable && measured==host {
                 if let Some(r)=result {
                     let point=(r.left-host.left,r.right-host.left,r.top-host.top);
-                    anchor=Some(point);
-                    anchors[index]=Some((h,host.right-host.left,host.bottom-host.top,point,now));
+                    if anchor.observe(point)==point {
+                        anchors[index]=Some((h,host.right-host.left,host.bottom-host.top,point,now));
+                    }
                     missing_since=None;
-                }else if !dragging && last_move.elapsed()>Duration::from_millis(240) && missing_since.get_or_insert(now).elapsed()>Duration::from_millis(1400){
-                    anchor=None;anchors[index]=None;motion=Motion::default();
+                }else{
+                    anchor.interrupt();
+                    if !dragging && last_move.elapsed()>Duration::from_millis(240) && missing_since.get_or_insert(now).elapsed()>Duration::from_millis(1400){
+                        anchor.reset(None);anchors[index]=None;motion=Motion::default();
+                    }
                 }
-            }
+            }else{anchor.interrupt()}
         }
-        if !pending && now>=next_query && (!dragging || anchor.is_none()) {
+        if !pending && now>=next_query && (!dragging || anchor.current.is_none()) {
             pending=tx.send((h.0 as usize,host,generation)).is_ok();
             next_query=now+Duration::from_millis(if last_move.elapsed()<Duration::from_millis(400){65}else{125});
         }
         if !lock {continue}
-        if let Some((left,right,top))=anchor {
+        if let Some(point)=anchor.current {
             let mut p=RECT::default();let _=GetWindowRect(pal,&mut p);
             let size=p.right-p.left;
-            let goal=Point(motion::dock_x(left,right,size,DOCK.load(Ordering::Relaxed)) as f64,(top-size*80/100) as f64);
+            let offset=OFFSETS.lock().unwrap()[index];
+            let goal=motion::dock_goal(point,size,DOCK.load(Ordering::Relaxed),offset,GetDpiForWindow(h));
             let pos=motion.step(goal,dt);
             let x=host.left+(pos.0.round() as i32).clamp(0,(host.right-host.left-size).max(0));
             let y=host.top+(pos.1.round() as i32).clamp(0,(host.bottom-host.top-size).max(0));
             // Move only while completely masked. Wait for the native move to
             // reach the destination before revealing the webview content.
             if dive.is_some_and(|start|start.elapsed()<Duration::from_millis(300)){continue}
-            let below=if flags&EFFECT!=0{walls[index]}else{h};
-            place(pal,RECT{left:x,top:y,right:x+size,bottom:y+size},Some(below));
+            if fg==h {front=Some(h)}
+            let below=if front==Some(h){None}
+                else if flags&EFFECT!=0{Some(walls[index])}else{Some(h)};
+            place(pal,RECT{left:x,top:y,right:x+size,bottom:y+size},below);
             if dive.is_some() {
                 let waited=landed.get_or_insert(now).elapsed();
                 if (waited>=Duration::from_millis(32) && p.left==x && p.top==y) || waited>=Duration::from_millis(200) {
@@ -394,7 +442,8 @@ fn main(){
             claude.set_ignore_cursor_events(true)?;
             let p=pal.hwnd()?.0 as usize;let w=wall.hwnd()?.0 as usize;
             let c=claude.hwnd()?.0 as usize;
-            std::thread::spawn(move||unsafe{track(HWND(p as _),[HWND(w as _),HWND(c as _)],pal)});
+            let settings=app.get_webview_window("main").unwrap().hwnd()?.0 as usize;
+            std::thread::spawn(move||unsafe{track(HWND(p as _),[HWND(w as _),HWND(c as _)],HWND(settings as _),pal)});
             Ok(())
         })
         .on_window_event(|w,e|{

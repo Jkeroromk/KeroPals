@@ -1,6 +1,6 @@
 {
   "productName": "Kero Pals",
-  "version": "5.0.4",
+  "version": "5.0.5",
   "identifier": "studio.jkeroro.keropals",
   "build": {
     "frontendDist": "../dist",

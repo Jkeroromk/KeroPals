@@ -10,7 +10,11 @@ export function createDoudou(scene, atlas, options={}) {
   const scale=options.scale||1;
   const size=313, pad=70;
   const canvas=scene.querySelector('canvas');
-  const ctx=canvas.getContext('2d');
+  // Never clear the visible WebView surface between keyboard and body passes.
+  // Keep the last complete pose on screen until the next one is ready.
+  const frame=document.createElement('canvas');
+  const ctx=frame.getContext('2d');
+  const display=canvas.getContext('2d');
   // 16 thinking, 17 head scratch, 18 surprised live in a small second atlas
   // (ids >= 1000): row e holds seven in-betweens from pose 3, then the key pose.
   const poses=[96,88,80,32,24,16,8,0,40,48,56,64,104,112,120,128,1007,1015,1023];
@@ -45,7 +49,8 @@ export function createDoudou(scene, atlas, options={}) {
     }
     g.drawImage(atlas,(id%12)*cell,Math.floor(id/12)*cell,cell,cell,0,0,320,320);
   }
-  canvas.width=canvas.height=(size+pad*2)*scale;
+  frame.width=frame.height=canvas.width=canvas.height=(size+pad*2)*scale;
+  display.globalCompositeOperation='copy';
   ctx.scale(scale,scale);
   ctx.translate(pad,pad);
   const blink=[[4,38],[5,36],[6,64],[5,48],[4,50]];
@@ -228,6 +233,7 @@ export function createDoudou(scene, atlas, options={}) {
       const keyboardState=keys>.99?'up':keys>0?'moving':'away';
       if(scene.dataset.keys!==keyboardState)scene.dataset.keys=keyboardState;
       if(look.effects!==false)for(const m of cues)if(m.cue!=='L'&&m.cue!=='R')effects(m.cue,ms-m.at);
+      display.drawImage(frame,0,0);
       paintedFX=cues.length>0;
       prior=code;
       if(scene.dataset.pose!==String(id))scene.dataset.pose=id;

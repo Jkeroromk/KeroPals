@@ -26,3 +26,17 @@ jobs:
           name: windows-x64
           path: src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
+
+  settings:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run build
+      - run: npm install --ignore-scripts --no-save playwright-core@1.56.1
+      - name: Check calibration, bundled scenes and rendered typing frames in Edge
+        run: node test-ui.mjs
