@@ -1,6 +1,4 @@
-# Kero Pals · 停靠校准开发分支
-
-> 此分支的变更还未发布。下面的下载链接指向已发布版本。
+# Kero Pals 5.0.5 · 停靠校准版
 
 Windows x64 独立桌面伙伴 · Jkeroro Studio
 
