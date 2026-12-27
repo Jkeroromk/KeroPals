@@ -1,0 +1,40 @@
+name: Check packaged caret overlay
+on:
+  push:
+    branches: ['fix/claude-codex-caret-fx']
+    paths: ['.github/workflows/verify-caret-build.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Inspect the unmodified 5.0.6 package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $build = gh api 'repos/Jkeroromk/KeroPals/actions/runs/52061576893' | ConvertFrom-Json
+          if ($build.head_sha -ne 'f5609fd0dbc9d8c4bb102d15f1892f89d6acba82') { throw 'Unexpected revision' }
+          gh run download 52061576893 --name windows-x64 --dir bundle
+          if ($LASTEXITCODE) { throw 'Missing artifact' }
+          7z e -y -otestapp 'bundle/Kero Pals_5.0.6_x64-setup.exe' 'kero-pals.exe' -r
+          if ($LASTEXITCODE) { throw 'Bad package' }
+      - name: Verify native desktop notifications
+        shell: pwsh
+        run: |
+          $app = (Resolve-Path -LiteralPath 'testapp/kero-pals.exe').Path
+          $source = (Resolve-Path -LiteralPath 'tests/ComposerFixture.cs').Path
+          $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+          foreach ($client in @('Codex','Claude')) {
+            $fixture = Join-Path $env:RUNNER_TEMP "$client.exe"
+            & $compiler /nologo /target:exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$fixture" $source
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            & $fixture $app
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }

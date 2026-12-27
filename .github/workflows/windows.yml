@@ -42,10 +42,11 @@ jobs:
         shell: pwsh
         run: |
           $app = (Resolve-Path -LiteralPath 'src-tauri/target/release/kero-pals.exe').Path
+          $source = (Resolve-Path -LiteralPath 'tests/ComposerFixture.cs').Path
           $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
           foreach ($client in @('Codex','Claude')) {
             $fixture = Join-Path $env:RUNNER_TEMP "$client.exe"
-            & $compiler /nologo /target:exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$fixture" tests/ComposerFixture.cs
+            & $compiler /nologo /target:exe /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$fixture" $source
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             & $fixture $app
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
