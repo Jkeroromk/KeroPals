@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use std::{sync::atomic::{AtomicU8,Ordering},time::{Duration,Instant}};
+mod tap;
 mod motion; use motion::Motion; use tauri::{AppHandle, Manager};
 use windows::{core::PWSTR, Win32::{
     Foundation::{CloseHandle,RECT,HWND,POINT},
@@ -23,6 +24,7 @@ static PREFERRED:AtomicU8=AtomicU8::new(0);
 static LAST_EDIT:AtomicU32=AtomicU32::new(0);
 static LAST_GENERATING:AtomicU32=AtomicU32::new(0);
 static ACTIVE:AtomicUsize=AtomicUsize::new(0);
+static INPUT_HOST:AtomicUsize=AtomicUsize::new(0);
 #[repr(C)]
 struct LastInput { size:u32, time:u32 }
 #[link(name="user32")]
@@ -39,7 +41,7 @@ impl IUIAutomationEventHandler_Impl for EditSignal_Impl {
     fn HandleAutomationEvent(&self,sender:windows_core::Ref<IUIAutomationElement>,_:UIA_EVENT_ID)->windows_core::Result<()> {
         unsafe {
             if sender.as_ref().is_some_and(|el|el.CurrentHasKeyboardFocus().is_ok_and(|x|x.as_bool()))
-                && self.0==GetForegroundWindow().0 as usize && self.0==ACTIVE.load(Ordering::Relaxed) {
+                && self.0==INPUT_HOST.load(Ordering::Relaxed) && self.0==ACTIVE.load(Ordering::Relaxed) {
                 LAST_EDIT.store(GetTickCount(),Ordering::Relaxed);
             }
         }
@@ -72,6 +74,22 @@ fn reveal(app:&AppHandle){
 fn center(app:AppHandle){reveal(&app)}
 #[tauri::command]
 fn quit(app:AppHandle){app.exit(0)}
+// Only the floating pet plays real typing. The settings view owns explicit
+// previews. Never double-play the two views or sonify AI responses.
+#[tauri::command]
+fn key_tap(window:tauri::WebviewWindow,right:bool,volume:u8){
+    match window.label(){
+        "main" => if !window.is_visible().unwrap_or(false){return},
+        "pal" => {
+            let last=LAST_EDIT.load(Ordering::Relaxed);
+            let host=ACTIVE.load(Ordering::Relaxed);
+            if host==0 || host!=INPUT_HOST.load(Ordering::Relaxed) || last==0 ||
+               unsafe{GetTickCount()}.wrapping_sub(last)>950 || !window.is_visible().unwrap_or(false){return}
+        }
+        _=>return,
+    }
+    tap::play(right,volume);
+}
 #[tauri::command]
 fn configure(visible:bool,locked:bool,effect:bool,dock:u8,calibration:[[i32;2];2],preview:Option<usize>){
     *OFFSETS.lock().unwrap()=calibration;
@@ -92,14 +110,27 @@ unsafe fn geometry(h:HWND)->Option<RECT>{
     if !ClientToScreen(h,&mut origin).as_bool() || rect.right<310 || rect.bottom<250{return None}
     Some(RECT{left:origin.x,top:origin.y,right:origin.x+rect.right,bottom:origin.y+rect.bottom})
 }
-unsafe fn kind(h:HWND)->Option<usize>{
+unsafe fn process_path(h:HWND)->Option<String>{
     let mut pid=0;
     GetWindowThreadProcessId(h,Some(&mut pid));
     let p=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,false,pid).ok()?;
     let mut buf=[0u16;1024];let mut n=buf.len() as u32;
     let result=QueryFullProcessImageNameW(p,PROCESS_NAME_WIN32,PWSTR(buf.as_mut_ptr()),&mut n);
     let _=CloseHandle(p);result.ok()?;
-    let path=String::from_utf16_lossy(&buf[..n as usize]).to_ascii_lowercase();
+    Some(String::from_utf16_lossy(&buf[..n as usize]).to_ascii_lowercase())
+}
+unsafe fn input_popup(h:HWND)->bool{
+    let mut class=[0u16;96];
+    let len=GetClassNameW(h,&mut class) as usize;
+    if matches!(&*String::from_utf16_lossy(&class[..len]),"IME"|"MSCTFIME UI"|"CiceroUIWndFrame"|"Microsoft.IME.CandidateWindow"){
+        return true
+    }
+    process_path(h).is_some_and(|path|{
+        matches!(path.rsplit('\\').next(),Some("textinputhost.exe"|"chsime.exe"|"chtime.exe"|"ctfmon.exe"))
+    })
+}
+unsafe fn kind(h:HWND)->Option<usize>{
+    let path=process_path(h)?;
     if path.ends_with("\\chatgpt.exe"){Some(0)}else if path.ends_with("\\claude.exe"){Some(1)}else{None}
 }
 
@@ -160,8 +191,8 @@ unsafe fn hide(h:HWND){
 }
 // A docked pet stays above the active client during IME repaints. Change
 // bands only on focus transitions, never raise it repeatedly over popups.
-unsafe fn release_front(pal:HWND) {
-    let _=SetWindowPos(pal,Some(HWND_NOTOPMOST),0,0,0,0,
+unsafe fn set_order(window:HWND,after:HWND) {
+    let _=SetWindowPos(window,Some(after),0,0,0,0,
         SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS|SWP_NOOWNERZORDER);
 }
 // None means foreground/free placement. Otherwise sit just above the client.
@@ -245,6 +276,10 @@ unsafe fn track(pal:HWND,walls:[HWND;2],settings:HWND,view:tauri::WebviewWindow)
     let mut selected=None;
     let mut scan=now;
     let mut foreground=HWND::default();
+    let mut observed=HWND::default();
+    let mut popup=false;
+    let mut null_since=Instant::now();
+    let mut wall_front=[false;2];
     let mut dive:Option<Instant>=None;
     let mut landed=None;
     let mut last_client=None;
@@ -268,11 +303,20 @@ unsafe fn track(pal:HWND,walls:[HWND;2],settings:HWND,view:tauri::WebviewWindow)
         if (flags^last_flags)&(LOCK|SHOW)!=0 {
             previous=None;dive=None;landed=None;last_client=None;
             let _=view.eval("document.documentElement.classList.remove('below-edge')");
-            if lock && last_flags&LOCK==0 {release_front(pal)}
+            if lock && last_flags&LOCK==0 {set_order(pal,HWND_NOTOPMOST)}
             if !lock {front=None}
         }
         last_flags=flags;
-        let fg=GetForegroundWindow();
+        let raw=GetForegroundWindow();
+        if raw!=observed {
+            observed=raw;
+            null_since=now;
+            // Inspect only on a foreground change, never on a keypress.
+            popup=!raw.0.is_null() && !clients.contains(&raw) && input_popup(raw);
+        }
+        let keep=motion::keep_input_owner(!foreground.0.is_null() && clients.contains(&foreground),
+            popup,raw.0.is_null(),null_since.elapsed().as_millis());
+        let fg=if keep {foreground}else{raw};
         if fg!=foreground && !fg.0.is_null() && clients.contains(&fg) {
             selected=clients.iter().position(|w|*w==fg);
             foreground=fg;
@@ -311,20 +355,33 @@ unsafe fn track(pal:HWND,walls:[HWND;2],settings:HWND,view:tauri::WebviewWindow)
         PREFERRED.store(preferred.unwrap_or(0) as u8,Ordering::Relaxed);
         let preview=(fg==settings && lock).then(||PREVIEW.load(Ordering::Relaxed));
         let target=motion::target(available,preferred,preview);
+        let focused=clients.iter().enumerate().position(|(i,w)|*w==fg && rects[i].is_some());
+        INPUT_HOST.store(if focused.is_some(){fg.0 as usize}else{0},Ordering::Relaxed);
+        // Enter the foreground band once. IME candidates can now be inserted
+        // freely without forcing either overlay to chase GW_HWNDPREV.
+        let wanted=[0,1].map(|i|flags&EFFECT!=0 && focused==Some(i));
+        for i in 0..2 {
+            if wall_front[i] && !wanted[i]{set_order(walls[i],HWND_NOTOPMOST)}
+        }
         if let Some(owner)=front {
-            if !show || !fg.0.is_null() && fg!=owner ||
-               !target.is_some_and(|i|clients[i]==owner){
-                release_front(pal);
+            if !show || fg!=owner || !target.is_some_and(|i|clients[i]==owner){
+                set_order(pal,HWND_NOTOPMOST);
                 front=None;
             }
         }
         let mut mask=0;
         for i in 0..2 {
             if let Some(r)=rects[i].filter(|_|flags&EFFECT!=0){
-                place(walls[i],r,Some(clients[i]));
+                place(walls[i],r,(!wanted[i]).then_some(clients[i]));
+                // A newly enabled scene must also sit behind an existing pet.
+                if wanted[i] && !wall_front[i] && show && (front==Some(fg) || !lock)
+                    && IsWindowVisible(pal).as_bool(){
+                    set_order(walls[i],pal);
+                }
                 if IsWindowVisible(walls[i]).as_bool(){mask|=1<<i}
             }else{hide(walls[i])}
         }
+        wall_front=wanted;
         WALLS_VISIBLE.store(mask,Ordering::Relaxed);
         active=rects.iter().any(Option::is_some);
         let Some((index,host))=target.and_then(|i|rects[i].map(|r|(i,r))).filter(|_|show) else{
@@ -415,7 +472,7 @@ fn main(){
         .plugin(tauri_plugin_single_instance::init(|app,_,_|reveal(app)))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .invoke_handler(tauri::generate_handler![center,quit,configure,activity])
+        .invoke_handler(tauri::generate_handler![center,quit,configure,activity,key_tap])
         .setup(|app|{
             use tauri::{menu::{Menu,MenuItem},tray::{TrayIconBuilder,TrayIconEvent,MouseButton,MouseButtonState}};
             let open=MenuItem::with_id(app,"open","打开设置中心",true,None::<&str>)?;

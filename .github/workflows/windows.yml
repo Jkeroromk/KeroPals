@@ -2,7 +2,7 @@ name: Windows installer
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'feat/typing-effect-5.0.5']
 permissions:
   contents: read
 jobs:
@@ -20,6 +20,11 @@ jobs:
           rustc --edition 2021 --test src-tauri/src/motion.rs -o motion-tests.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\motion-tests.exe
+      - name: Check tap duration, volume levels and clipping
+        run: |
+          rustc --edition 2021 --test src-tauri/src/tap.rs -o tap-tests.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\tap-tests.exe
       - run: npm run tauri build -- --no-sign
       - uses: actions/upload-artifact@v4
         with:
