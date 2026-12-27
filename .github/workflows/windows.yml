@@ -2,7 +2,7 @@ name: Windows installer
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'fix/dock-calibration-typing-scenes']
+    branches: [main]
 permissions:
   contents: read
 jobs:
@@ -14,15 +14,6 @@ jobs:
         with:
           node-version: 24
       - run: npm ci
-      - name: Check availability of the existing updater signing key
-        env:
-          CAN_SIGN: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
-        run: |
-          if ($env:CAN_SIGN -eq 'true') {
-            Write-Output "Updater signing is configured"
-          } else {
-            Write-Output "Manual installer only"
-          }
       - run: npm test
       - name: Test companion motion at 30, 60 and 120 Hz
         run: |

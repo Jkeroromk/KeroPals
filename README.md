@@ -4,9 +4,9 @@ Windows x64 独立桌面伙伴 · Jkeroro Studio
 
 ![Kero Pals 设置中心](preview.png)
 
-[下载 Windows 安装程序](https://github.com/Jkeroromk/KeroPals/releases/latest/download/KeroPals-Setup.exe) · [版本记录](https://github.com/Jkeroromk/KeroPals/releases)
+[下载 5.0.5 Windows x64 安装程序](https://github.com/Jkeroromk/KeroPals/releases/download/v5.0.5/KeroPals-Setup.exe) · [自动更新通道](https://github.com/Jkeroromk/KeroPals/releases/latest) · [版本记录](https://github.com/Jkeroromk/KeroPals/releases)
 
-下载后双击安装到当前用户目录，无需安装 Codex、Codex++、Node 或 Rust。安装程序会在需要时联网获取 Microsoft Edge WebView2。安装包使用 Tauri 更新签名，未使用 Windows Authenticode 证书。
+下载后双击安装到当前用户目录，无需安装 Codex、Codex++、Node 或 Rust。安装程序会在需要时联网获取 Microsoft Edge WebView2。应用内更新使用 Tauri 签名验证。手动安装包的 SHA-256 校验值见对应版本页面。安装包未使用 Windows Authenticode 证书。
 
 - 在设置中心选择豆豆、青柠、小橘或团子。单击伙伴挥手，右键返回设置中心。最小化或关闭设置中心会收进系统托盘。左键单击托盘图标恢复窗口，右键可选择「退出 Kero Pals」。
 - 深色设置中心提供伙伴、场景、停靠、互动和设置入口。选择「停靠」可预览输入框左侧、居中、右侧三种位置，并将伙伴窗口调整到 98–168 px。
