@@ -15,6 +15,22 @@ try{
  const errors=[]
  page.on('pageerror',e=>errors.push(e.message))
  await page.goto('http://127.0.0.1:4180/')
+ await page.waitForSelector('.hero .actor[data-pose]')
+ const thumbs=page.locator('.choices img')
+ assert.equal(await thumbs.count(),4)
+ await thumbs.evaluateAll(images=>Promise.all(images.map(image=>image.decode())))
+ const heavy=await page.evaluate(()=>performance.getEntriesByType('resource')
+   .map(r=>new URL(r.name).pathname).filter(path=>path.endsWith('.webp')&&!path.startsWith('/thumb-')))
+ assert.deepEqual([...new Set(heavy)].sort(),['/doudou-extra.webp','/doudou.webp','/scn-aurora.webp'])
+ const visibility=hidden=>page.evaluate(hidden=>{
+   window.__keroHidden=hidden
+   window.dispatchEvent(new Event('kero-visibility'))
+ },hidden)
+ await visibility(true)
+ await page.waitForSelector('main',{state:'detached'})
+ await visibility(false)
+ await page.waitForSelector('.hero .actor[data-pose]')
+ console.log('Thumbnail isolation and tray resume passed')
  const button=name=>page.getByRole('button',{name,exact:true})
  const wallpaper=page.getByRole('switch',{name:'动态背景'})
  const saved=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('keropals.v5')))

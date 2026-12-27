@@ -1,6 +1,13 @@
 // Geometry, routing and de-duplication only. No key values or text.
 pub fn supported(path:&str)->bool {
-    matches!(path.rsplit('\\').next(),Some("claude.exe"|"codex.exe"))
+    // process_path normalizes case. The Store version of Codex ships as ChatGPT.exe.
+    let mut parts=path.rsplit('\\');
+    match parts.next() {
+        Some("claude.exe"|"codex.exe") => true,
+        Some("chatgpt.exe") => parts.next()==Some("app")
+            && parts.next().is_some_and(|package|package.starts_with("openai.codex_")),
+        _ => false,
+    }
 }
 
 pub fn is_composer(class:&str, id:&str, edit:bool, width:i32, height:i32, host_width:i32, host_height:i32, bottom:i32)->bool {
@@ -38,6 +45,8 @@ pub fn edge([x,y,w,h]:[f64;4],trailing:bool)->Option<(i32,i32)> {
 fn only_desktop_chat_editors(){
     assert!(supported(r"c:\program files\codex\codex.exe"));
     assert!(supported(r"d:\claude.exe"));
+    assert!(supported(r"c:\program files\windowsapps\openai.codex_26.1218.6710.0_x64__2p2nqsd0c76g0\app\chatgpt.exe"));
+    assert!(!supported(r"c:\program files\windowsapps\openai.chatgpt_1.0\app\chatgpt.exe"));
     for other in ["chatgpt.exe","kero-pals.exe","chrome.exe","mycodex.exe"]{assert!(!supported(other))}
     assert!(is_composer("ProseMirror","",true,550,25,1100,850,400));
     assert!(is_composer("","chat-input",false,550,30,1100,850,720));

@@ -84,15 +84,88 @@ try{
  const host={dataset:{},querySelector:()=>({getContext:()=>screen})}
  const actor=createDoudou(host,{width:3840},{scale:2,extra:{width:2560},look:{character:'fox'}})
  actor.dress({typingFx:true,onTap:()=>assert.fail('A pet animation triggered a typing sound')})
- for(const action of ['look','busy','busy','agent','busy','rest']){
+ for(let cycle=0;cycle<10;cycle++){
+   for(const action of ['look','rest']){
+     const track=actor.startAction(action)
+     for(let t=0;t<track.duration;t+=33){
+       actor.paint(track,t,t)
+       assert.equal(host.dataset.keys,'away',`Idle ${action} raised keyboard at ${t} ms`)
+     }
+   }
+ }
+ console.log('Idle keyboard stayed hidden for ten cycles')
+ for(const action of ['busy','busy','agent','work','busy','rest']){
    const track=actor.startAction(action)
+   let raised=false
    for(let t=0;t<track.duration;t+=33){
      actor.paint(track,t,t)
+     raised ||= host.dataset.keys==='up'
      assert.ok(presented>0)
    }
+   if(action!=='rest')assert.ok(raised,`${action} never raised the keyboard`)
  }
  assert.equal(glows,0)
  console.log('Pet animations produce neither input bursts nor tap callbacks')
  assert.ok(presented>100)
  console.log('Actor frame checks passed',presented)
+ // Desktop rendering uses a fractional backing scale and cached keyboard.
+ // Its motion must match the original exposure sheet, including every hold.
+ const surface=mockCanvas()
+ const small={dataset:{},querySelector:()=>surface}
+ const full={dataset:{},querySelector:()=>mockCanvas()}
+ const atlas={width:2688},extra={width:1792}
+ const compact=createDoudou(small,atlas,{extra,scale:315/453,compact:true})
+ const normal=createDoudou(full,atlas,{extra})
+ assert.equal(surface.width,315)
+ let held=0
+ for(const action of ['look','rest','busy','agent','wave','nap','drowsy','asleep']){
+   const clip=compact.startAction(action),reference=normal.startAction(action)
+   assert.equal(clip.duration,reference.duration)
+   for(let t=0;t<clip.duration;t+=17){
+     const frame=compact.paint(clip,t,t)
+     assert.deepEqual(frame,normal.paint(reference,t,t))
+     assert.deepEqual(small.dataset,full.dataset)
+     if(frame.hold>34){
+       held++
+       const beforeEnd=t+frame.hold-1
+       assert.equal(compact.paint(clip,beforeEnd,beforeEnd).code,frame.code)
+       normal.paint(reference,beforeEnd,beforeEnd)
+     }
+   }
+ }
+ assert.ok(held>70)
+ console.log('Desktop exposure and hold checks passed')
 }finally{delete globalThis.document}
+
+import {createDirector} from './src/engine/native.js'
+const plan=createDirector()
+let time=0
+// Interrupt an action at different phases. The first picture of the new
+// plan must still show the previous fractional pose, including the keyboard.
+let before
+for(let i=0;i<48;i++){
+ const mood=['idle','busy','agent','asleep'][i%4]
+ const action=[null,'wave','work','nap',null][i%5]
+ const {frames,loopAt}=plan(mood,action,time)
+ assert.ok(loopAt>0&&loopAt<frames.length&&frames.length<=2400)
+ assert.ok(frames.every(f=>f.length===8&&f[0]<156&&f[1]<156&&f[4]<25&&f[5]<=80&&
+   f.every(x=>Number.isInteger(x)&&x>=0&&x<256)))
+ const loop=frames.slice(loopAt)
+ assert.equal(loop.some(f=>f[3]>0),mood==='busy'||mood==='agent')
+ if(before){
+   // Reversing a transition exchanges the two neighboring cells.
+   const weights=([a,b,mix])=>{
+     const w=new Map([[a,255-mix]])
+     w.set(b,(w.get(b)||0)+mix)
+     return w
+   }
+   const prev=weights(before),next=weights(frames[0])
+   for(const [id,v] of prev)assert.ok(Math.abs((next.get(id)||0)-v)<=1)
+   assert.ok(Math.abs(before[3]-frames[0][3])<=1)
+ }
+ const dt=13+(1579*i)%20077
+ time+=dt
+ const index=Math.floor(dt/(1000/60))
+ before=frames[index]||loop[(index-loopAt)%loop.length]
+}
+console.log('Native motion plan and interrupted pose checks passed')

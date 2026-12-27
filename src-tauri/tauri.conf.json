@@ -1,74 +1,15 @@
 {
   "productName": "Kero Pals",
-  "version": "5.0.6",
+  "version": "5.0.7",
   "identifier": "studio.jkeroro.keropals",
   "build": {
     "frontendDist": "../dist",
     "devUrl": "http://localhost:5173",
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "npm run build && npm run dev",
     "beforeBuildCommand": "npm run build"
   },
   "app": {
     "windows": [
-      {
-        "label": "input-fx",
-        "title": "Kero Pals · 光标特效",
-        "width": 480,
-        "height": 120,
-        "decorations": false,
-        "shadow": false,
-        "transparent": true,
-        "visible": false,
-        "resizable": false,
-        "skipTaskbar": true,
-        "focus": false,
-        "focusable": false
-      },
-      {
-        "label": "wall",
-        "title": "Kero Pals · 聊天背景",
-        "width": 400,
-        "height": 300,
-        "decorations": false,
-        "shadow": false,
-        "transparent": true,
-        "visible": false,
-        "resizable": false,
-        "alwaysOnTop": false,
-        "skipTaskbar": true,
-        "focus": false,
-        "focusable": false
-      },
-      {
-        "label": "wall-claude",
-        "title": "Kero Pals · Claude 聊天背景",
-        "width": 400,
-        "height": 300,
-        "decorations": false,
-        "shadow": false,
-        "transparent": true,
-        "visible": false,
-        "resizable": false,
-        "alwaysOnTop": false,
-        "skipTaskbar": true,
-        "focus": false,
-        "focusable": false
-      },
-      {
-        "label": "pal",
-        "title": "Kero Pals",
-        "width": 136,
-        "height": 136,
-        "decorations": false,
-        "shadow": false,
-        "transparent": true,
-        "visible": false,
-        "resizable": false,
-        "alwaysOnTop": false,
-        "skipTaskbar": true,
-        "focus": false,
-        "focusable": false
-      },
       {
         "label": "main",
         "title": "Kero Pals · 设置中心",

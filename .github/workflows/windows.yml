@@ -2,7 +2,7 @@ name: Windows installer
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'fix/claude-codex-caret-fx']
+    branches: [main]
 permissions:
   contents: read
 jobs:
@@ -15,22 +15,9 @@ jobs:
           node-version: 24
       - run: npm ci
       - run: npm test
-      - name: Test companion motion at 30, 60 and 120 Hz
-        run: |
-          rustc --edition 2021 --test src-tauri/src/motion.rs -o motion-tests.exe
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          .\motion-tests.exe
-      - name: Test chat editor routing, caret geometry and IME event filtering
-        run: |
-          rustc --edition 2021 --test src-tauri/src/input_policy.rs -o input-tests.exe
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          .\input-tests.exe
-      - name: Check tap duration, volume levels and clipping
-        run: |
-          rustc --edition 2021 --test src-tauri/src/tap.rs -o tap-tests.exe
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          .\tap-tests.exe
       - run: npm run tauri build -- --no-sign
+      - name: Test native rendering, docking, edit routing and tap playback
+        run: cargo test --locked --release --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol --bin kero-pals
       - name: Verify native edit effects on the packaged binary using isolated WebView2 editors
         timeout-minutes: 4
         shell: pwsh
@@ -39,6 +26,7 @@ jobs:
           7z e -y -otestapp $installer.FullName 'kero-pals.exe' -r
           if ($LASTEXITCODE) { throw 'Bad package' }
           $app = (Resolve-Path -LiteralPath 'testapp/kero-pals.exe').Path
+          ./tests/Test-Manifest.ps1 -Executable $app
           $source = (Resolve-Path -LiteralPath 'tests/ComposerFixture.cs').Path
           $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
           $dir = Join-Path $env:RUNNER_TEMP 'editor-fixture'
@@ -73,3 +61,5 @@ jobs:
       - run: npm install --ignore-scripts --no-save playwright-core@1.56.1
       - name: Check calibration, bundled scenes and rendered typing frames in Edge
         run: node test-ui.mjs
+      - name: Check hidden previews, animation plans and tray recovery
+        run: node test-perf.mjs

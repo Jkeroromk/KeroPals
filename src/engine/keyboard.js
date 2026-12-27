@@ -31,6 +31,46 @@ export const keyboardSkins={
 
 const hue=(h,s=96,l=62,a=1)=>`hsla(${h},${s}%,${l}%,${a})`;
 
+// The desktop player reuses the same keys for minutes during an AI reply.
+// Keep a bounded sheet for the static skin. Entry/exit, two-key chords and
+// rainbow lighting still go through the full vector painter.
+export function cachedKeyboard(){
+  const steps=12,w=288,h=80,left=21,top=238;
+  let sheet,skin;
+  const ready=new Set();
+  return (ctx,amount,press,front,next,clock,accent)=>{
+    if(amount<=0)return;
+    if(amount!==1 || next.rgb || (press[0]>0 && press[1]>0)){
+      drawKeyboard(ctx,amount,press,front,next,clock,accent);
+      return;
+    }
+    if(!sheet){
+      sheet=document.createElement('canvas');
+      sheet.width=5*w;
+      sheet.height=10*h;
+    }
+    const g=sheet.getContext('2d');
+    if(skin!==next){
+      skin=next;
+      ready.clear();
+      g.clearRect(0,0,sheet.width,sheet.height);
+    }
+    // One neutral and 12 depths per hand. At 168px the maximum key travel
+    // error is less than 0.07 CSS pixels.
+    const l=Math.round(press[0]*steps),r=Math.round(press[1]*steps);
+    const tile=(front?25:0)+(r?steps+r:l);
+    const x=(tile%5)*w,y=Math.floor(tile/5)*h;
+    if(!ready.has(tile)){
+      g.save();
+      g.translate(x-left,y-top);
+      drawKeyboard(g,1,[l/steps,r/steps],front,skin,clock,accent);
+      g.restore();
+      ready.add(tile);
+    }
+    ctx.drawImage(sheet,x,y,w,h,left,top,w,h);
+  };
+}
+
 export function drawKeyboard(ctx,amount,press,front,skin=keyboardSkins.cream,clock=0,accent){
   if(amount<=0)return;
   ctx.save();

@@ -1,12 +1,10 @@
-# Kero Pals 5.0.6 · 输入光标特效测试版
-
-测试包在本分支的 Windows Actions 构建中。下方正式下载链接仍是 5.0.5。
+# Kero Pals 5.0.7 · 原生渲染与光标特效
 
 Windows x64 独立桌面伙伴 · Jkeroro Studio
 
 ![Kero Pals 设置中心](preview.png)
 
-[下载 5.0.5 Windows x64 安装程序](https://github.com/Jkeroromk/KeroPals/releases/download/v5.0.5/KeroPals-Setup.exe) · [自动更新通道](https://github.com/Jkeroromk/KeroPals/releases/latest) · [版本记录](https://github.com/Jkeroromk/KeroPals/releases)
+[下载 5.0.7 Windows x64 安装程序](https://github.com/Jkeroromk/KeroPals/releases/download/v5.0.7/KeroPals-Setup.exe) · [校验安装包](https://github.com/Jkeroromk/KeroPals/releases/download/v5.0.7/SHA256SUMS) · [版本记录](https://github.com/Jkeroromk/KeroPals/releases)
 
 下载后双击安装到当前用户目录，无需安装 Codex、Codex++、Node 或 Rust。安装程序会在需要时联网获取 Microsoft Edge WebView2。应用内更新使用 Tauri 签名验证。手动安装包的 SHA-256 校验值见对应版本页面。安装包未使用 Windows Authenticode 证书。
 
@@ -22,6 +20,7 @@ Windows x64 独立桌面伙伴 · Jkeroro Studio
 - 设置和成长档案保存在本机的 WebView2 数据中。5.0 使用独立档案，暂不读取 4.x 存档。
 - 六张聊天动态背景随安装包提供。新安装默认开启「极光」，已有设置保留原开关和场景。点击任一缩略图会直接开启并应用，包含再次点击原先选中的场景。设置中心显示正在等待聊天窗口或已应用的客户端。启用后，ChatGPT 和 Claude 各自显示所选场景，失去焦点时保留，最小化时随对应窗口隐藏。鼠标可穿透背景，不会替换系统壁纸或修改客户端文件。
 - 通过 Windows UI Automation 检查输入框位置、编辑通知、焦点及附近的停止生成按钮，结合系统空闲时长判断状态。不会读取输入值、对话文本或记录按键。客户端未提供相应控件或通知时，定位或动作识别可能失效。
+- Codex Persistent 模式下，伙伴停在输入框上沿。居中位置被 Working 计时条占用时，伙伴会暂时让到旁边，计时条消失后回到原停靠位置，保留已有的校准值。
 - 启动时和每 24 小时检查更新。确认安装后下载并验证签名，再重启应用。可以关闭自动检查。
 
 ## 本地开发
@@ -34,7 +33,38 @@ npm test
 npm run tauri dev
 ```
 
-本地打包可使用 `npm run tauri build -- --no-sign`。正式更新包需要项目签名密钥，使用 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 环境变量提供。构建后执行 `node release.mjs`，将 release 目录的安装包、签名及 latest.json 一起发布为 GitHub 最新版本。私钥不得提交。
+## 原生图层与性能验证
+
+桌面伙伴、聊天背景与光标特效都由 Rust 绘制到不会抢焦点的 Windows 分层窗口。伙伴可见的像素可以点击，背景、特效和伙伴的透明边缘允许鼠标穿透。两个聊天背景共用一份解码图像，粒子更新时只恢复上一帧改动过的像素。隐藏或被前台窗口完全遮住的图层暂停绘制。WinEvent 负责窗口、焦点和聊天控件的位置变化通知，并过滤 Kero 自身的重绘。UI Automation 提供编辑通知与输入框几何信息，另有低频检查以便在通知缺失时恢复。
+
+设置中心保留一个 WebView2 视图。预览和桌面伙伴共用 `src/engine/timeline.js` 的动作表。动作改变时，页面向原生播放器发送一次过渡和循环数据，静止画面会等到下一帧发生变化才重绘。最小化到托盘后，页面停止预览，保留互动、设置、成长与更新功能。
+
+执行以下命令验证原生图层像素、停靠、防抖和输入过滤。前端测试需要 Microsoft Edge 和 playwright-core。
+
+```powershell
+npm run build
+cargo test --locked --release --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+node test-ui.mjs
+node test-perf.mjs
+```
+
+需要比较安装版时，保持窗口尺寸、DPI、伙伴、背景与停靠设置一致，先最小化设置中心。运行 `./tests/Measure-Kero.ps1` 采集进程树的 CPU 与私有内存。合成双窗口测试需要先关闭真实 Claude，保持伙伴、锁定和背景开启，再运行 `./tests/Test-Desktop.ps1 -WebView2 <测试组件目录>`。该目录中需有 `Microsoft.Web.WebView2.Core.dll` 和 x64 的 `WebView2Loader.dll`。测试窗口只加载本地页面，模拟回复、拖动、输入框移位和计时条变化。测试期间不要切换前台窗口。
+
+伙伴或场景原图变更后可用 `node generate-thumbnails.mjs` 重新生成选择列表缩略图。修改键盘、挥手星光或打盹气泡的画法后，用 `node generate-props.mjs` 更新原生图集。两个脚本仅在更新美术时需要 Edge 和 playwright-core。
+
+## Windows 打包与更新
+
+本地试用可运行 `npm run tauri build -- --no-sign`。Windows 清单由 `src-tauri/windows-manifest.xml` 提供。MinGW 只在链接本程序时排除工具链附带的重复清单，无需修改编译器安装目录。
+
+正式打包时用本机环境变量 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` 提供项目签名密钥，私钥不得提交。构建后检查程序内嵌的清单、权限、图标和版本，再生成更新文件。
+
+```powershell
+npm run tauri build
+./tests/Test-Manifest.ps1 -Executable src-tauri/target/release/kero-pals.exe
+node release.mjs
+```
+
+同一版本的 GitHub Release 需要 `release/` 下的 `KeroPals-Setup.exe`、`KeroPals-Setup.exe.sig`、`latest.json` 和 `SHA256SUMS`。使用 `node release.mjs --verify <下载目录>` 重新核对下载的安装包、更新签名、地址、版本和 SHA-256，全部通过后再将该版本设为 Latest。用户可在「偏好设置 → 检查更新」中选择「安装并重启」。
 
 ## 许可
 

@@ -55,11 +55,15 @@ export function attachCaretEffects(canvas){
    if(events.length)frame=requestAnimationFrame(draw)
  }
  window.keroCaret=(x,y)=>{
-   if(frame)cancelAnimationFrame(frame)
-   if(x==null||y==null)events=[]
+   if(x==null||y==null){
+     if(frame)cancelAnimationFrame(frame)
+     events=[]
+   }
    else if(x>=0&&x<=1&&y>=0&&y<=1){
      events.push({x,y,side:++sequence%2?1:-1,time:performance.now()})
      if(events.length>12)events.shift()
+     // Keep the first flash immediate and batch subsequent edits at vsync.
+     if(frame)return
    }
    draw(performance.now())
  }

@@ -17,6 +17,7 @@ internal static class ComposerFixture {
     [DllImport("user32")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32")] static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32")] static extern bool SetProcessDPIAware();
+    [DllImport("user32")] static extern int GetWindowLong(IntPtr window,int index);
 
     static bool HasLayer(int app) {
         bool found=false;
@@ -26,6 +27,10 @@ internal static class ComposerFixture {
             Rect r;
             if(id==app && IsWindowVisible(w) && GetWindowRect(w,out r) &&
                 r.Bottom-r.Top<280 && r.Right-r.Left>500 && r.Right-r.Left<850) {
+                // A native effect must be layered, click-through and unable
+                // to receive activation. A similarly sized window cannot pass.
+                const int bits=0x80000|0x20|0x8000000;
+                if((GetWindowLong(w,-20)&bits)!=bits)return true;
                 Console.WriteLine("Surface {0},{1}..{2},{3}",r.Left,r.Top,r.Right,r.Bottom);
                 found=true;
             }
@@ -43,12 +48,21 @@ internal static class ComposerFixture {
         Pump(145);
         if(GetForegroundWindow()!=form.Handle || !box.ContainsFocus)throw new Exception("Overlay stole focus");
     }
+    static bool WaitForLayer(int app,int timeout){
+        var timer=Stopwatch.StartNew();
+        do{
+            if(HasLayer(app))return true;
+            Pump(20);
+        }while(timer.ElapsedMilliseconds<timeout);
+        return false;
+    }
     [STAThread] static int Main(string[] args) {
         SetProcessDPIAware();
-        using(var app=Process.Start(args[0]))
+        bool attach=args.Length==2 && args[0]=="--attach";
+        using(var app=attach?Process.GetProcessById(int.Parse(args[1])):Process.Start(args[0]))
         using(var form=new Form()){
             try{
-                Pump(8500);
+                if(!attach)Pump(8500);
                 if(app.HasExited)throw new Exception("Desktop app stopped");
                 form.Text="Local UIA test fixture";
                 form.SetBounds(60,60,760,500);
@@ -65,10 +79,25 @@ internal static class ComposerFixture {
                     <div id='prompt-textarea' class='ProseMirror' contenteditable='true' role='textbox' aria-multiline='true'
                         style='position:absolute;top:340px;left:70px;width:600px;height:64px;background:#eeeeff;font:18px Arial'></div>");
                 Pump(700);
+                // Keep the CSS composer inside the physical-pixel fixture at high DPI.
+                using(var graphics=editor.CreateGraphics()){
+                    editor.ZoomFactor=96.0/graphics.DpiX;
+                    Console.WriteLine("Editor DPI {0}, zoom {1}",graphics.DpiX,editor.ZoomFactor);
+                }
+                Pump(500);
                 form.Activate();SetForegroundWindow(form.Handle);editor.Focus();
                 editor.CoreWebView2.ExecuteScriptAsync("document.getElementById('prompt-textarea').focus()");
                 Pump(1750);
                 if(HasLayer(app.Id))throw new Exception("Effect before editing");
+                // A continuous burst alone can mask dropped edits because the
+                // previous overlay stays up for several hundred milliseconds.
+                for(int i=0;i<3;i++){
+                    Type(form,editor);
+                    if(!WaitForLayer(app.Id,600))throw new Exception("Missed isolated edit "+(i+1));
+                    Pump(800);
+                    if(HasLayer(app.Id))throw new Exception("Stale isolated effect");
+                }
+                Console.WriteLine("Three independent edits passed");
                 bool seen=false;
                 for(int i=0;i<8;i++){
                     Type(form,editor);
@@ -78,11 +107,11 @@ internal static class ComposerFixture {
                 Pump(750);
                 if(HasLayer(app.Id))throw new Exception("Effect did not expire");
                 editor.CoreWebView2.ExecuteScriptAsync("document.getElementById('search').focus()");Pump(450);Type(form,editor);
-                if(HasLayer(app.Id))throw new Exception("Non-composer activation");
+                if(WaitForLayer(app.Id,600))throw new Exception("Non-composer activation");
                 Console.WriteLine("Windows UIA fixture passed: live typing, click-through focus, expiry, unrelated field");
                 return 0;
             }finally{
-                if(!app.HasExited){app.Kill();app.WaitForExit();}
+                if(!attach && !app.HasExited){app.Kill();app.WaitForExit();}
             }
         }
     }

@@ -2,17 +2,17 @@ import {createSceneMotion} from './scenes-motion'
 import React,{useEffect,useState,useRef} from 'react'
 import {createRoot} from 'react-dom/client'
 import {isTauri,invoke} from '@tauri-apps/api/core'
-import {getCurrentWindow,LogicalSize} from '@tauri-apps/api/window'
+import {getCurrentWindow} from '@tauri-apps/api/window'
+import {createDirector,feedback} from './engine/native'
 import {check} from '@tauri-apps/plugin-updater'
 import {relaunch} from '@tauri-apps/plugin-process'
 import {createDoudou} from '../Doudou-Preview/source/player'
 import {initial,pals,interact,normalize,activityMood,scenes,clients,limits,applyScene,calibrate,sceneStatus} from './state.mjs'
-import {attachCaretEffects} from './caret-fx.mjs'
 import './style.css'
 import {version} from '../package.json'
 
-const native=isTauri(), win=native&&getCurrentWindow(), mode=win?.label==='wall-claude'?'wall':win?.label||'main'
-document.documentElement.dataset.surface=mode
+const native=isTauri(), win=native&&getCurrentWindow()
+document.documentElement.dataset.surface='main'
 const key='keropals.v5'
 function read(){
  try{return normalize(JSON.parse(localStorage.getItem(key)))}catch{return initial}
@@ -39,23 +39,56 @@ const paths={
 function Icon({name}){
  return <svg aria-hidden="true" viewBox="0 0 24 24" fill={['paw','heart'].includes(name)?'currentColor':'none'} stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]}/></svg>
 }
-function Actor({pet,action,still=false,mood='idle'}){
- const ref=useRef(),current=useRef()
- current.current={action,mood}
+// A hidden native WebView need not be marked hidden by Chromium.
+function whenVisible(run){
+ let stop
+ function sync(){
+  if(document.hidden||window.__keroHidden){
+   stop?.();stop=null
+  }else if(!stop)stop=run()
+ }
+ document.addEventListener('visibilitychange',sync)
+ window.addEventListener('kero-visibility',sync)
+ sync()
+ return ()=>{
+  document.removeEventListener('visibilitychange',sync)
+  window.removeEventListener('kero-visibility',sync)
+  stop?.()
+ }
+}
+// Keep quick tray toggles warm. Release the preview's canvases and atlas
+// references after a longer hide without stopping storage or update listeners.
+function usePreviewMounted(){
+ const [mounted,setMounted]=useState(true)
  useEffect(()=>{
-  let stopped=false,frame
+  let timer
+  const hide=()=>{timer=setTimeout(()=>setMounted(false),3000)}
+  hide()
+  const dispose=whenVisible(()=>{
+   clearTimeout(timer)
+   setMounted(true)
+   return hide
+  })
+  return ()=>{dispose();clearTimeout(timer)}
+ },[])
+ return mounted
+}
+function Actor({pet,action,mood='idle'}){
+ const ref=useRef(),current=useRef(),wake=useRef()
+ current.current={action,mood}
+ useEffect(()=>{wake.current?.()},[action?.time,mood])
+ useEffect(()=>{
+  let stopped=false,frame,timer,unsubscribe
   Promise.all([load(pet),load(pet+'-extra')]).then(([atlas,extra])=>{
    if(stopped)return
-   const player=createDoudou(ref.current,atlas,{extra,scale:still?1:2,look:{character:pet}})
-   if(still){player.still(3);return}
+   const scale=Math.min(1,Math.ceil(226*devicePixelRatio*1.5)/453)
+   const player=createDoudou(ref.current,atlas,{extra,scale,compact:true,look:{character:pet}})
    player.smooth(true)
    let track,last,start=0,count=0,prior=''
    let next=0
    function tick(now){
     if(stopped)return
-    frame=requestAnimationFrame(tick)
-    if(now+1<next)return
-    next=Math.max(next+1000/30,now+1000/30-3)
+    if(now+1<next){frame=requestAnimationFrame(tick);return}
     const {action:a,mood:state}=current.current
     const trigger=a?.id===pet&&a.time!==last&&Date.now()-a.time<2200
     if(trigger||state!==prior||!track||now-start>=track.duration){
@@ -63,32 +96,62 @@ function Actor({pet,action,still=false,mood='idle'}){
      track=player.startAction(trigger?a.type:['busy','agent'].includes(state)?state:state==='asleep'?(prior==='asleep'?'asleep':'drowsy'):['look','rest'][count++%2]);prior=state
      start=now
     }
-    player.paint(track,now-start,now)
+    const step=1000/30
+    next=next && now-next<step?next+step:now+step
+    const {hold}=player.paint(track,now-start,now)
+    // Sleep through a held drawing. Typing, clicks and agent state changes
+    // interrupt the timeout immediately, including a long resting pose.
+    if(hold>step*2){
+     timer=setTimeout(wake.current,hold-step)
+    }else frame=requestAnimationFrame(tick)
    }
-   tick(performance.now())
+   unsubscribe=whenVisible(()=>{
+    const stop=()=>{clearTimeout(timer);cancelAnimationFrame(frame)}
+    wake.current=()=>{
+     stop()
+     next=0
+     frame=requestAnimationFrame(tick)
+    }
+    wake.current()
+    return ()=>{wake.current=null;stop()}
+   })
   }).catch(()=>{if(ref.current)ref.current.innerText='角色加载失败'})
-  return ()=>{stopped=true;cancelAnimationFrame(frame)}
- },[pet,still])
+  return ()=>{stopped=true;unsubscribe?.();cancelAnimationFrame(frame)}
+ },[pet])
  return <span className="actor" ref={ref}><canvas/></span>
 }
+// Chat overlays run in Rust. Only the settings preview uses a canvas here.
 function Landscape({s}){
  const ref=useRef()
  useEffect(()=>{
-  const canvas=ref.current, motion=createSceneMotion(canvas)
-  function draw(){
-   const {clientWidth:w,clientHeight:h}=canvas
-   const ratio=Math.min(devicePixelRatio,2)
-   if(canvas.width!==Math.round(w*ratio)||canvas.height!==Math.round(h*ratio)){
-    canvas.width=Math.round(w*ratio);canvas.height=Math.round(h*ratio)
-    canvas.getContext('2d').scale(ratio,ratio)
+  const canvas=ref.current
+  const motion=createSceneMotion(canvas)
+  return whenVisible(()=>{
+   let frame,next=0,w,h
+   function size(){
+    w=canvas.clientWidth;h=canvas.clientHeight
+    if(!w||!h)return
+    const ratio=Math.min(devicePixelRatio,2)
+    canvas.width=Math.round(w*ratio)
+    canvas.height=Math.round(h*ratio)
+    canvas.getContext('2d').setTransform(canvas.width/w,0,0,canvas.height/h,0,0)
+    next=0
    }
-   motion.draw(performance.now(),w,h,s.scene,1,'idle')
-  }
-  draw()
-  const interval=setInterval(draw,50)
-  return ()=>clearInterval(interval)
+   const observer=new ResizeObserver(size)
+   observer.observe(canvas)
+   size()
+   function draw(now){
+    frame=requestAnimationFrame(draw)
+    if(!w||!h||now+1<next)return
+    const step=1000/(s.scene==='rain'?30:20)
+    next=next && now-next<step?next+step:now+step
+    motion.draw(now,w,h,s.scene,1,'idle')
+   }
+   frame=requestAnimationFrame(draw)
+   return ()=>{observer.disconnect();cancelAnimationFrame(frame)}
+  })
  },[s.scene])
- return <div className={mode==="wall"?"land chat":"land"} style={{backgroundImage:'url(/scn-'+s.scene+'.webp)'}}><canvas ref={ref}/></div>
+ return <div className="land" style={{backgroundImage:'url(/scn-'+s.scene+'.webp)'}}><canvas ref={ref}/></div>
 }
 function Toggle({label,on,click}){
  return <button className="toggle" role="switch" aria-checked={on} onClick={click}>{label}<i/></button>
@@ -124,7 +187,7 @@ function Calibration({s,index,choose,patch,available}){
 }
 function App(){
  const [s,set]=useState(read),[notice,say]=useState(''),[status,report]=useState(''),[busy,wait]=useState(false),[update,offer]=useState(null)
- const pointer=useRef(null)
+ const director=useRef(),acted=useRef()
  const [tab,select]=useState('伙伴')
  const [client,choose]=useState(0),[walls,setWalls]=useState(0)
  const [available,setAvailable]=useState(0),[preferred,setPreferred]=useState(0)
@@ -138,23 +201,19 @@ function App(){
  },[])
  const [prefs,setPrefs]=useState(false),[mood,changeMood]=useState('idle')
  useEffect(()=>{
-   if(!native||mode==='wall')return
-   let cancelled=false,task
-   async function poll(){
-     try{
-       const [working,idle,generating,mask,open,recent]=await invoke('activity')
-       if(!cancelled){
-         changeMood(activityMood(s,working,idle,generating))
-         if(mode==='main'){
-           setWalls(mask)
-           setAvailable(open)
-           setPreferred(recent)
-         }
-       }
-     }finally{if(!cancelled) task=setTimeout(poll,220)}
+   if(!native)return
+   // The native player needs mood changes even while the preview is hidden.
+   let initial=true
+   const apply=([working,idle,generating,mask,open,recent])=>{
+    changeMood(activityMood(s,working,idle,generating))
+    setWalls(mask)
+    setAvailable(open)
+    setPreferred(recent)
    }
-   poll()
-   return ()=>{cancelled=true;clearTimeout(task)}
+   const update=e=>{initial=false;apply(e.detail)}
+   window.addEventListener('kero-activity',update)
+   invoke('activity').then(sample=>{if(initial)apply(sample)})
+   return ()=>{initial=false;window.removeEventListener('kero-activity',update)}
  },[s.typing,s.sleep])
  function save(next){
   localStorage.setItem(key,JSON.stringify(next));set(next)
@@ -167,15 +226,29 @@ function App(){
   return ()=>window.removeEventListener('storage',sync)
  },[])
  useEffect(()=>{
-  if(mode==='pal')win.setSize(new LogicalSize(s.size,s.size))
- },[s.size])
+  if(!native)return
+  const wave=()=>play('wave')
+  window.addEventListener('kero-wave',wave)
+  return ()=>window.removeEventListener('kero-wave',wave)
+ },[])
  useEffect(()=>{
-  if(native&&mode==='main')invoke('configure',{visible:s.show,locked:s.locked,effect:s.wall,dock:s.dock,calibration:s.calibration,preview,typingFx:s.typingFx,tapVolume:s.tapVolume}).catch(e=>say(String(e)))
- },[s.show,s.locked,s.wall,s.dock,s.calibration,preview,s.typingFx,s.tapVolume])
+  if(!native)return
+  invoke('configure',{pet:s.pet,size:s.size,visible:s.show,locked:s.locked,effect:s.wall,scene:s.scene,sleep:s.sleep,dock:s.dock,calibration:s.calibration,preview,typingFx:s.typingFx,tapVolume:s.tapVolume}).catch(e=>say(String(e)))
+ },[s.pet,s.size,s.show,s.locked,s.wall,s.scene,s.sleep,s.dock,s.calibration,preview,s.typingFx,s.tapVolume])
+ useEffect(()=>{
+  if(!native||!s.show)return
+  director.current??=createDirector()
+  const a=s.action
+  const action=a?.id===s.pet&&acted.current!==a.time&&Date.now()-a.time<2200?a.type:null
+  acted.current=a?.time
+  invoke('animate',director.current(mood,action)).catch(e=>say(String(e)))
+ },[mood,s.show,s.pet,s.action?.time])
  useEffect(()=>{
   const a=s.action
   if(!a||a.id!==s.pet||Date.now()-a.time>2000)return
-  say(a.gain?'好感度 +'+a.gain:a.remaining?a.remaining+' 秒后可再获得好感':'今日好感已满')
+  const label=a.gain?'好感度 +'+a.gain:a.remaining?a.remaining+' 秒后可再获得好感':'今日好感已满'
+  say(label)
+  if(native&&s.show)invoke('feedback',feedback(a.remaining?a.remaining+' 秒后可加分':label,s.size)).catch(e=>say(String(e)))
   const timer=setTimeout(()=>say(''),2100)
   return ()=>clearTimeout(timer)
  },[s.action,s.pet])
@@ -190,18 +263,13 @@ function App(){
   }catch{report('更新暂不可用，请稍后重试')}finally{wait(false)}
  }
  useEffect(()=>{
-  if(!native||mode!=='main'||!s.auto)return
+  if(!native||!s.auto)return
   upgrade()
   const timer=setInterval(()=>upgrade(),86400000)
   return ()=>clearInterval(timer)
  },[s.auto])
- if(mode==='wall')return <Landscape s={s}/>
- if(mode==='pal')return <button className="floating" title="点击挥手 · 右键设置"
- onContextMenu={e=>{e.preventDefault();invoke('center')}}
- onPointerDown={e=>{if(e.button===0){pointer.current=[e.screenX,e.screenY];e.currentTarget.setPointerCapture(e.pointerId)}}}
- onPointerMove={e=>{const p=pointer.current;if(!s.locked&&p&&e.buttons===1&&Math.hypot(p[0]-e.screenX,p[1]-e.screenY)>5){pointer.current=null;win.startDragging()}}}
- onPointerUp={e=>{if(pointer.current&&e.button===0)play('wave');pointer.current=null}}
- onPointerCancel={()=>pointer.current=null}><Actor pet={s.pet} action={s.action} mood={mood}/>{notice&&<strong>{s.action?.remaining ? s.action.remaining+' 秒后可加分' : notice}</strong>}</button>
+ const mounted=usePreviewMounted()
+ if(!mounted)return null
  const xp=s.profiles[s.pet]?.xp||0,lv=Math.min(50,1+Math.floor(xp/100))
  const species={doudou:'比熊犬',frog:'小青蛙',fox:'小狐狸',panda:'大熊猫'}
  return <main data-tab={tab}>
@@ -220,13 +288,13 @@ function App(){
  <div className="actions">{Object.entries({wave:['挥挥手','wave'],work:['陪我工作','keyboard'],nap:['打个盹','moon']}).map(([id,[name,icon]])=><button key={id} onClick={()=>play(id)}><Icon name={icon}/>{name}</button>)}</div></div>
  <div className="sceneblock">
  <div className="row"><h3><Icon name="image"/>聊天背景</h3><small role="status">{native?sceneStatus(s.wall,walls):'仅预览'}</small><Toggle label="动态背景" on={s.wall} click={()=>patch({wall:!s.wall})}/></div>
- <div className="scenes">{Object.entries(scenes).map(([id,name])=><button key={id} aria-pressed={s.wall&&s.scene===id} onClick={()=>patch(applyScene(id))}><span style={{backgroundImage:'url(/scn-'+id+'.webp)'}}>{s.wall&&s.scene===id&&<i><Icon name="check"/></i>}</span><em>{name}</em></button>)}</div>
+ <div className="scenes">{Object.entries(scenes).map(([id,name])=><button key={id} aria-pressed={s.wall&&s.scene===id} onClick={()=>patch(applyScene(id))}><span style={{backgroundImage:'url(/thumb-scn-'+id+'.webp)'}}>{s.wall&&s.scene===id&&<i><Icon name="check"/></i>}</span><em>{name}</em></button>)}</div>
  </div>
  </section>
  <aside>
 
  {tab==='停靠'?<Calibration s={s} index={client} choose={choose} patch={patch} available={available}/>:<>
- <div className="collection"><Icon name="paw"/>伙伴图鉴</div><div className="choices">{Object.entries(pals).map(([id,name])=><button key={id} aria-label={name} aria-pressed={id===s.pet} onClick={()=>{select('伙伴');patch({pet:id,action:null})}}><Actor pet={id} still/><div>{name}<small>{species[id]}</small></div>{id===s.pet&&<i><Icon name="check"/></i>}</button>)}</div>
+ <div className="collection"><Icon name="paw"/>伙伴图鉴</div><div className="choices">{Object.entries(pals).map(([id,name])=><button key={id} aria-label={name} aria-pressed={id===s.pet} onClick={()=>{select('伙伴');patch({pet:id,action:null})}}><img className="actor" alt="" src={'/thumb-'+id+'.webp'}/><div>{name}<small>{species[id]}</small></div>{id===s.pet&&<i><Icon name="check"/></i>}</button>)}</div>
  </>}
  <div className="row"><h3><Icon name="pin"/>输入框停靠</h3><Toggle label="锁定" on={s.locked} click={()=>patch({locked:!s.locked})}/></div>
  <div className="positions">{['左侧','居中','右侧'].map((name,i)=><button key={name} aria-pressed={s.locked&&i===s.dock} onClick={()=>{select('停靠');patch({dock:i,locked:true})}}><span className={'dockicon d'+i}/>{name}</button>)}</div>
@@ -260,8 +328,4 @@ function App(){
  </main>
 }
 const root=document.getElementById('root')
-if(mode==='input-fx'){
- const canvas=document.createElement('canvas')
- root.append(canvas)
- attachCaretEffects(canvas)
-}else createRoot(root).render(<App/>)
+createRoot(root).render(<App/>)

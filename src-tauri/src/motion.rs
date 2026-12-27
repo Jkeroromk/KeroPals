@@ -84,6 +84,7 @@ pub struct AnchorFilter {
     candidate: Option<Anchor>,
 }
 impl AnchorFilter {
+    pub fn pending(&self) -> bool {self.candidate.is_some()}
     pub fn reset(&mut self, cached: Option<Anchor>) {
         self.current = cached;
         self.candidate = None;
@@ -114,6 +115,61 @@ pub fn dock_goal((left,right,top): Anchor, size:i32, side:u8, offset:[i32;2], dp
     let dx = offset[0].clamp(-160,160) as f64 * scale;
     let dy = offset[1].clamp(-96,96) as f64 * scale;
     Point(dock_x(left,right,size,side) as f64 + dx, (top-size*80/100) as f64 + dy)
+}
+
+// The Persistent chip and the editor are siblings. The chip is centered in
+// an otherwise empty row and its text changes width as the timer ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Badge {
+    pub left:i32, pub right:i32, pub top:i32, pub bottom:i32,
+}
+
+pub fn avoid_badge(goal:Point, (left,right,_):Anchor, size:i32, badge:Option<Badge>, dpi:u32)->Point {
+    let Some(chip)=badge else{return goal};
+    let scale=if dpi==0 {1.0} else {dpi as f64/96.0};
+    let margin=(18.0*scale).ceil() as i32;
+    // Reserve room for the capsule padding and changing seconds. Pin the
+    // center to the row when it differs only by rounding, to avoid a 1px bob.
+    let mid=(left+right)/2;
+    let mut center=(chip.left+chip.right)/2;
+    if center.abs_diff(mid)<=3 {center=mid}
+    let radius=((chip.right-chip.left+1)/2).max((76.0*scale).round() as i32)+margin;
+    let before=center-radius-size;
+    let after=center+radius;
+    let x=goal.0.round() as i32;
+    let y=goal.1.round() as i32;
+    if x<=before || x>=after || y>chip.bottom+margin || y+size<chip.top-margin {return goal}
+    // Prefer the nearer open slot, right on ties. Don't modify DOCK or the
+    // saved calibration. Very narrow editors only have room above the chip.
+    let fits_left=before>=left;
+    let fits_right=after+size<=right;
+    if fits_right && (!fits_left || after-x<=x-before+2) {
+        Point(after as f64,goal.1)
+    }else if fits_left {
+        Point(before as f64,goal.1)
+    }else {
+        Point(goal.0,(chip.top-margin-size) as f64)
+    }
+}
+
+#[test]
+fn persistent_timer_is_never_a_landing_pad(){
+    let anchor=(650,1571,878);
+    let badge=Badge{left:1030,right:1191,top:834,bottom:859};
+    let center=dock_goal(anchor,123,1,[0,0],120);
+    assert_eq!(center,Point(1049.,780.));
+    let next=avoid_badge(center,anchor,123,Some(badge),120);
+    assert!(next.0>1209. && next.0+123.<=1571.);
+    assert_eq!(next.1,780.);
+    assert_eq!(avoid_badge(center,anchor,123,Some(Badge{left:1027,right:1195,..badge}),120),next);
+    assert_eq!(avoid_badge(center,anchor,123,None,120),center);
+    for side in [0,2] {
+        let goal=dock_goal(anchor,123,side,[0,0],120);
+        assert_eq!(avoid_badge(goal,anchor,123,Some(badge),120),goal);
+    }
+    let narrow=(945,1275,878);
+    let over=avoid_badge(dock_goal(narrow,210,1,[0,0],120),narrow,210,Some(badge),120);
+    assert!(over.1+210. < badge.top as f64);
 }
 
 #[test]
