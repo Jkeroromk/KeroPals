@@ -4,7 +4,6 @@ using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
-using System.Windows.Automation;
 using Microsoft.Web.WebView2.WinForms;
 using System.Windows.Forms;
 
@@ -19,18 +18,6 @@ internal static class ComposerFixture {
     [DllImport("user32")] static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32")] static extern bool SetProcessDPIAware();
 
-    [StructLayout(LayoutKind.Sequential)] struct LastInput { public int Size, Time; }
-    [DllImport("user32")] static extern bool GetLastInputInfo(ref LastInput input);
-    static int updates;
-    static void Probe() {
-        try{
-            AutomationElement el=AutomationElement.FocusedElement;
-            var data=el.Current;
-            Console.WriteLine("Focus class {0} / {1} bounds {2} password {3} focus {4} offscreen {5}",data.ClassName,data.ControlType.ProgrammaticName,data.BoundingRectangle,data.IsPassword,data.HasKeyboardFocus,data.IsOffscreen);
-            Automation.AddAutomationEventHandler(TextPattern.TextChangedEvent,el,TreeScope.Element,delegate(object obj,AutomationEventArgs e){Interlocked.Increment(ref updates);});
-            Thread.Sleep(5000);
-        }catch(Exception ex){Console.WriteLine(ex.GetType().Name);}
-    }
     static bool HasLayer(int app) {
         bool found=false;
         EnumWindows(delegate(IntPtr w,IntPtr _){
@@ -54,8 +41,6 @@ internal static class ComposerFixture {
         if(GetForegroundWindow()!=form.Handle || !box.ContainsFocus)throw new Exception("Fixture lacks focus");
         SendKeys.SendWait("x");
         Pump(145);
-        var last=new LastInput{Size=8};GetLastInputInfo(ref last);
-        Console.WriteLine("Input age {0}ms, editor events {1}",Environment.TickCount-last.Time,updates);
         if(GetForegroundWindow()!=form.Handle || !box.ContainsFocus)throw new Exception("Overlay stole focus");
     }
     [STAThread] static int Main(string[] args) {
@@ -82,12 +67,10 @@ internal static class ComposerFixture {
                 Pump(700);
                 form.Activate();SetForegroundWindow(form.Handle);editor.Focus();
                 editor.CoreWebView2.ExecuteScriptAsync("document.getElementById('prompt-textarea').focus()");
-                Pump(900);
-                new Thread(Probe){IsBackground=true}.Start();
-                Pump(850);
+                Pump(1750);
                 if(HasLayer(app.Id))throw new Exception("Effect before editing");
                 bool seen=false;
-                for(int i=0;i<5;i++){
+                for(int i=0;i<8;i++){
                     Type(form,editor);
                     seen|=HasLayer(app.Id);
                 }
